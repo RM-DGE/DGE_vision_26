@@ -14,14 +14,14 @@ struct ShotDiagnostics
 {
   const char * reason = "not_evaluated";
   int plate_id = -1;
-  double imu_age_ms = -1.;
-  double yaw_error = 0.;
-  double pitch_error = 0.;
-  double control_yaw_error = 0.;
-  double control_pitch_error = 0.;
-  double yaw_window = 0.;
-  double pitch_lower = 0.;
-  double pitch_upper = 0.;
+  double imu_age_ms = -1.0;
+  double yaw_error = 0.0;
+  double pitch_error = 0.0;
+  double control_yaw_error = 0.0;
+  double control_pitch_error = 0.0;
+  double yaw_window = 0.0;
+  double pitch_lower = 0.0;
+  double pitch_upper = 0.0;
 };
 
 class Shooter
@@ -47,7 +47,10 @@ public:
     const std::list<auto_aim::Target> & targets, const Eigen::Vector3d & gimbal_pos);
 
 private:
-  double width_m_, height_m_, max_imu_age_ms_, distance_cap_m_;
+  double width_m_;
+  double height_m_;
+  double max_imu_age_ms_;
+  double distance_cap_m_;
   bool auto_fire_;
   ShotDiagnostics diagnostics_;
   bool evaluate(

@@ -19,7 +19,7 @@ Aimer::Aimer(const std::string & config_path) : fire_control_(load_fire_control_
   low_speed_delay_time_ = yaml["low_speed_delay_time"].as<double>();
   decision_speed_ = yaml["decision_speed"].as<double>();
   for (double v : {high_speed_delay_time_, low_speed_delay_time_, decision_speed_})
-    if (!std::isfinite(v) || v < 0.) throw std::invalid_argument("Invalid aim delay or speed");
+    if (!std::isfinite(v) || v < 0.0) throw std::invalid_argument("Invalid aim delay or speed");
   if (!std::isfinite(yaw_offset_) || !std::isfinite(pitch_offset_))
     throw std::invalid_argument("Invalid aim offset");
 }
@@ -51,7 +51,7 @@ std::optional<FireCandidate> Aimer::solve_point(
       const auto & reference = plates[selection.reference_plate];
       const double radius = std::hypot(reference.x() - center.x, reference.y() - center.y);
       const double angle = std::atan2(center.y, center.x) +
-                           (selection.mode == FireMode::boundary ? selection.boundary_offset : 0.);
+                           (selection.mode == FireMode::boundary ? selection.boundary_offset : 0.0);
       // 中心模式保持中心方位，使用所选高度组的前侧轨道距离和板高度。
       point = {
         center.x - radius * std::cos(angle), center.y - radius * std::sin(angle), reference.z(),
@@ -59,13 +59,13 @@ std::optional<FireCandidate> Aimer::solve_point(
     }
     if (!point.allFinite()) return std::nullopt;
     const double distance = std::hypot(point.x(), point.y());
-    if (distance < .01) return std::nullopt;
+    if (distance < 0.01) return std::nullopt;
     const tools::Trajectory trajectory(bullet_speed, distance, point.z());
     if (
       trajectory.unsolvable || !std::isfinite(trajectory.fly_time) ||
       !std::isfinite(trajectory.pitch))
       return std::nullopt;
-    if (std::abs(trajectory.fly_time - fly_time) < .001) {
+    if (std::abs(trajectory.fly_time - fly_time) < 0.001) {
       return FireCandidate{
         {true, point, armor_id},
         std::atan2(point.y(), point.x()) + yaw_offset_,
@@ -85,21 +85,21 @@ io::Command Aimer::aim(
   debug_aim_point = {};
   if (targets.empty() || !targets.front().checkinit()) {
     reset();
-    return {false, false, 0., 0.};
+    return {false, false, 0.0, 0.0};
   }
   const auto & base = targets.front();
   const auto state = base.state();
   if (!std::isfinite(bullet_speed) || !std::isfinite(state.rotation_speed))
-    return {false, false, 0., 0.};
-  if (bullet_speed < 14.) bullet_speed = 23.;
+    return {false, false, 0.0, 0.0};
+  if (bullet_speed < 14.0) bullet_speed = 23.0;
   const auto now = to_now ? std::chrono::steady_clock::now() : timestamp;
-  const double process_time = to_now ? tools::delta_time(now, base.time()) : .005;
+  const double process_time = to_now ? tools::delta_time(now, base.time()) : 0.005;
   const double delay =
     process_time + (std::abs(state.rotation_speed) > decision_speed_ ? high_speed_delay_time_
                                                                      : low_speed_delay_time_);
-  if (!std::isfinite(delay) || process_time < 0.) return {false, false, 0., 0.};
+  if (!std::isfinite(delay) || process_time < 0.0) return {false, false, 0.0, 0.0};
   const double seed_flight = std::hypot(state.x, state.y) / bullet_speed;
-  if (!std::isfinite(seed_flight)) return {false, false, 0., 0.};
+  if (!std::isfinite(seed_flight)) return {false, false, 0.0, 0.0};
 
   // 每帧只更新一次模式和锁板，飞行时间迭代期间固定选择。
   const auto selection = fire_control_.select(base.at(delay + seed_flight), now);
@@ -110,12 +110,12 @@ io::Command Aimer::aim(
   plan_.locked_plate = selection.plate_id;
   plan_.height_group = selection.reference_plate >= 0 ? selection.reference_plate % 2 : -1;
   plan_.reason = selection.reason;
-  if (!selection.valid) return {false, false, 0., 0.};
+  if (!selection.valid) return {false, false, 0.0, 0.0};
   const int control_id = selection.mode == FireMode::track ? selection.plate_id : -1;
   const auto control = solve_point(base, selection, control_id, delay, bullet_speed);
   if (!control) {
     plan_.reason = "control_ballistic_failure";
-    return {false, false, 0., 0.};
+    return {false, false, 0.0, 0.0};
   }
   if (
     selection.mode == FireMode::track &&
@@ -123,7 +123,7 @@ io::Command Aimer::aim(
       selection.half_window) {
     fire_control_.release_plate();
     plan_.reason = "plate_left_during_solution";
-    return {false, false, 0., 0.};
+    return {false, false, 0.0, 0.0};
   }
   plan_.valid = true;
   plan_.control_point = control->armor;
