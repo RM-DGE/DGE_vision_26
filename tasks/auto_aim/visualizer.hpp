@@ -1,10 +1,9 @@
 #ifndef AUTO_AIM__VISUALIZER_HPP
 #define AUTO_AIM__VISUALIZER_HPP
 
-#include <opencv2/opencv.hpp>
-
 #include <cstddef>
 #include <list>
+#include <opencv2/opencv.hpp>
 #include <string>
 
 #include "aimer.hpp"
@@ -21,7 +20,7 @@ namespace auto_aim
 void draw_main_view(
   cv::Mat & canvas, const std::list<Armor> & armors, const std::list<Target> & targets,
   Solver & solver, const AimPoint & aim_point, const std::string & state,
-  const io::Command & command, std::size_t usb_count);
+  const io::Command & command, std::size_t usb_count, const FirePlan * fire_plan = nullptr);
 
 }  // namespace auto_aim
 

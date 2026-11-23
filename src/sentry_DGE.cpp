@@ -128,6 +128,7 @@ int main(int argc, char * argv[])
   auto_aim::Tracker tracker(config_path, solver);
   auto_aim::Aimer aimer(config_path);
   auto_aim::Shooter shooter(config_path);
+  std::size_t fire_track_id = 0;
 
   // 全向感知：两路 USB 各一个线程、各一个 YOLO 实例
   omniperception::Decider decider(config_path);
@@ -203,11 +204,17 @@ int main(int argc, char * argv[])
 
     // 4. 主相机跟踪 + 全向目标切换
     auto [switch_target, targets] = tracker.track(detection_queue, armors, timestamp);
+    const auto track_id = tracker.runtime_stats().track_id;
+    if (track_id != fire_track_id) {
+      aimer.reset();
+      fire_track_id = track_id;
+    }
 
     io::Command command{false, false, 0, 0};
 
     /// 全向感知逻辑
     if (tracker.state() == "switching") {
+      aimer.reset();
       // 全向相机发现更高优先级目标：先把云台转过去，等主相机重新捕获
       command.control = switch_target.armors.empty() ? false : true;
       command.shoot = false;
@@ -216,6 +223,7 @@ int main(int argc, char * argv[])
     }
 
     else if (tracker.state() == "lost") {
+      aimer.reset();
       // 主相机丢失目标：用两路 USB 的检测结果补盲
       command = decider.decide(detection_queue);
       command.yaw = tools::limit_rad(command.yaw + gimbal_pos[0]);
@@ -227,8 +235,8 @@ int main(int argc, char * argv[])
     }
 
     /// 发射逻辑
-    // switching/lost 阶段 targets 为空，Shooter 会返回 false，不会误开火
-    command.shoot = shooter.shoot(command, aimer, targets, cboard.latest_imu(), solver);
+    // switching/lost 阶段已清空火控计划，补盲指令不能沿用上次发弹许可。
+    command.shoot = shooter.shoot(command, aimer.fire_plan(), cboard.latest_imu(), solver);
 
     /// 下发云台/发射指令
     /// ROS 通信暂时关闭，云台指令直接写串口。
@@ -249,14 +257,16 @@ int main(int argc, char * argv[])
     foxglove.publish_scene(armors, targets, aim_valid, aim_xyza, q);
     foxglove.publish_prediction(targets);
     foxglove.publish_ground_truth(camera.ground_truth());
-    foxglove.publish_debug(fps, command, targets, armors, aim_valid, aim_xyza, gimbal_pos);
+    foxglove.publish_debug(
+      fps, command, targets, armors, aim_valid, aim_xyza, gimbal_pos, {}, &aimer.fire_plan(),
+      &shooter.diagnostics());
 
     /// 可视化
     if (display) {
       cv::Mat main_view = img.clone();
       auto_aim::draw_main_view(
         main_view, armors, targets, solver, aimer.debug_aim_point, tracker.state(), command,
-        detection_queue.size());
+        detection_queue.size(), &aimer.fire_plan());
 
       cv::Mat radar;
       omniperception::draw_omni_radar(

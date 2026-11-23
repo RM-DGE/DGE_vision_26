@@ -3,210 +3,142 @@
 #include <yaml-cpp/yaml.h>
 
 #include <cmath>
-#include <vector>
+#include <stdexcept>
 
-#include "tools/logger.hpp"
 #include "tools/math_tools.hpp"
 #include "tools/trajectory.hpp"
 
 namespace auto_aim
 {
-Aimer::Aimer(const std::string & config_path)
-// : left_yaw_offset_(std::nullopt), right_yaw_offset_(std::nullopt)
+Aimer::Aimer(const std::string & config_path) : fire_control_(load_fire_control_config(config_path))
 {
-  auto yaml = YAML::LoadFile(config_path);
-  yaw_offset_ = yaml["yaw_offset"].as<double>() / 57.3;        // degree to rad
-  pitch_offset_ = yaml["pitch_offset"].as<double>() / 57.3;    // degree to rad
-  comming_angle_ = yaml["comming_angle"].as<double>() / 57.3;  // degree to rad
-  leaving_angle_ = yaml["leaving_angle"].as<double>() / 57.3;  // degree to rad
+  const auto yaml = YAML::LoadFile(config_path);
+  yaw_offset_ = yaml["yaw_offset"].as<double>() / 57.3;
+  pitch_offset_ = yaml["pitch_offset"].as<double>() / 57.3;
   high_speed_delay_time_ = yaml["high_speed_delay_time"].as<double>();
   low_speed_delay_time_ = yaml["low_speed_delay_time"].as<double>();
   decision_speed_ = yaml["decision_speed"].as<double>();
-  // if (yaml["left_yaw_offset"].IsDefined() && yaml["right_yaw_offset"].IsDefined()) {
-  //   left_yaw_offset_ = yaml["left_yaw_offset"].as<double>() / 57.3;    // degree to rad
-  //   right_yaw_offset_ = yaml["right_yaw_offset"].as<double>() / 57.3;  // degree to rad
-  //   tools::logger()->info("[Aimer] successfully loading shootmode");
-  // }
+  for (double v : {high_speed_delay_time_, low_speed_delay_time_, decision_speed_})
+    if (!std::isfinite(v) || v < 0.) throw std::invalid_argument("Invalid aim delay or speed");
+  if (!std::isfinite(yaw_offset_) || !std::isfinite(pitch_offset_))
+    throw std::invalid_argument("Invalid aim offset");
+}
+
+void Aimer::reset()
+{
+  fire_control_.reset();
+  plan_ = {};
+  debug_aim_point = {};
+}
+
+std::optional<FireCandidate> Aimer::solve_point(
+  const Target & base, const FireSelection & selection, int armor_id, double delay,
+  double bullet_speed) const
+{
+  const auto state = base.state();
+  double fly_time = std::hypot(state.x, state.y) / bullet_speed;
+  for (int iter = 0; iter < 10; ++iter) {
+    const double hit_dt = delay + fly_time;
+    const auto future = base.at(hit_dt);
+    const auto plates = future.xyza_list();
+    Eigen::Vector4d point;
+    if (armor_id >= 0) {
+      if (!fire_plate_eligible(future, armor_id)) return std::nullopt;
+      point = plates[armor_id];
+    } else {
+      if (!fire_plate_eligible(future, selection.reference_plate)) return std::nullopt;
+      const auto center = future.state();
+      const auto & reference = plates[selection.reference_plate];
+      const double radius = std::hypot(reference.x() - center.x, reference.y() - center.y);
+      const double angle = std::atan2(center.y, center.x) +
+                           (selection.mode == FireMode::boundary ? selection.boundary_offset : 0.);
+      // 中心模式保持中心方位，使用所选高度组的前侧轨道距离和板高度。
+      point = {
+        center.x - radius * std::cos(angle), center.y - radius * std::sin(angle), reference.z(),
+        angle};
+    }
+    if (!point.allFinite()) return std::nullopt;
+    const double distance = std::hypot(point.x(), point.y());
+    if (distance < .01) return std::nullopt;
+    const tools::Trajectory trajectory(bullet_speed, distance, point.z());
+    if (
+      trajectory.unsolvable || !std::isfinite(trajectory.fly_time) ||
+      !std::isfinite(trajectory.pitch))
+      return std::nullopt;
+    if (std::abs(trajectory.fly_time - fly_time) < .001) {
+      return FireCandidate{
+        {true, point, armor_id},
+        std::atan2(point.y(), point.x()) + yaw_offset_,
+        -(trajectory.pitch + pitch_offset_),
+        hit_dt};
+    }
+    fly_time = trajectory.fly_time;
+  }
+  return std::nullopt;
 }
 
 io::Command Aimer::aim(
   std::list<Target> targets, std::chrono::steady_clock::time_point timestamp, double bullet_speed,
   bool to_now)
 {
+  plan_ = {};
   debug_aim_point = {};
-  if (targets.empty()) {
-    lock_id_ = -1;
-    return {false, false, 0, 0};
+  if (targets.empty() || !targets.front().checkinit()) {
+    reset();
+    return {false, false, 0., 0.};
   }
-  const auto base = targets.front();
-  if (!base.checkinit() || base.diagnostics().update_count == 0) lock_id_ = -1;
-
+  const auto & base = targets.front();
   const auto state = base.state();
-  double delay_time = std::abs(state.rotation_speed) > decision_speed_ ? high_speed_delay_time_
-                                                                       : low_speed_delay_time_;
+  if (!std::isfinite(bullet_speed) || !std::isfinite(state.rotation_speed))
+    return {false, false, 0., 0.};
+  if (bullet_speed < 14.) bullet_speed = 23.;
+  const auto now = to_now ? std::chrono::steady_clock::now() : timestamp;
+  const double process_time = to_now ? tools::delta_time(now, base.time()) : .005;
+  const double delay =
+    process_time + (std::abs(state.rotation_speed) > decision_speed_ ? high_speed_delay_time_
+                                                                     : low_speed_delay_time_);
+  if (!std::isfinite(delay) || process_time < 0.) return {false, false, 0., 0.};
+  const double seed_flight = std::hypot(state.x, state.y) / bullet_speed;
+  if (!std::isfinite(seed_flight)) return {false, false, 0., 0.};
 
-  if (bullet_speed < 14) bullet_speed = 23;
-
-  // 考虑detector和tracker所消耗的时间，此外假设aimer的用时可忽略不计
-  double dt0;
-  if (to_now) {
-    dt0 = tools::delta_time(std::chrono::steady_clock::now(), timestamp) + delay_time;
-  } else {
-    dt0 = 0.005 + delay_time;  //detector-aimer耗时0.005+发弹延时0.1
+  // 每帧只更新一次模式和锁板，飞行时间迭代期间固定选择。
+  const auto selection = fire_control_.select(base.at(delay + seed_flight), now);
+  plan_.decision_time = now;
+  plan_.mode = selection.mode;
+  plan_.half_window = selection.half_window;
+  plan_.enter_window = selection.enter_window;
+  plan_.locked_plate = selection.plate_id;
+  plan_.height_group = selection.reference_plate >= 0 ? selection.reference_plate % 2 : -1;
+  plan_.reason = selection.reason;
+  if (!selection.valid) return {false, false, 0., 0.};
+  const int control_id = selection.mode == FireMode::track ? selection.plate_id : -1;
+  const auto control = solve_point(base, selection, control_id, delay, bullet_speed);
+  if (!control) {
+    plan_.reason = "control_ballistic_failure";
+    return {false, false, 0., 0.};
   }
-
-  // 只做状态外推，不改协方差；后续迭代都从 base 重新外推，避免累积误差。
-  const auto target = base.at(dt0);
-
-  auto aim_point0 = choose_aim_point(target);
-  debug_aim_point = aim_point0;
-  if (!aim_point0.valid) {
-    // tools::logger()->debug("Invalid aim_point0.");
-    return {false, false, 0, 0};
+  if (
+    selection.mode == FireMode::track &&
+    std::abs(fire_plate_angle(base.at(control->hit_dt), control->armor.xyza)) >
+      selection.half_window) {
+    fire_control_.release_plate();
+    plan_.reason = "plate_left_during_solution";
+    return {false, false, 0., 0.};
   }
-
-  Eigen::Vector3d xyz0 = aim_point0.xyza.head(3);
-  auto d0 = std::sqrt(xyz0[0] * xyz0[0] + xyz0[1] * xyz0[1]);
-  tools::Trajectory trajectory0(bullet_speed, d0, xyz0[2]);
-  if (trajectory0.unsolvable) {
-    tools::logger()->debug(
-      "[Aimer] Unsolvable trajectory0: {:.2f} {:.2f} {:.2f}", bullet_speed, d0, xyz0[2]);
-    debug_aim_point.valid = false;
-    return {false, false, 0, 0};
+  plan_.valid = true;
+  plan_.control_point = control->armor;
+  plan_.control_hit_dt = control->hit_dt;
+  debug_aim_point = plan_.control_point;
+  for (int id = 0; id < 4; ++id) {
+    if (selection.mode == FireMode::track && id != selection.plate_id) continue;
+    if (selection.mode == FireMode::center && id % 2 != plan_.height_group) continue;
+    const auto candidate =
+      id == control_id ? control : solve_point(base, selection, id, delay, bullet_speed);
+    if (!candidate) continue;
+    const auto & p = candidate->armor.xyza;
+    if (std::cos(tools::limit_rad(p.w() - std::atan2(p.y(), p.x()))) <= 1e-6) continue;
+    plan_.candidates.push_back(*candidate);
   }
-
-  // 迭代求解飞行时间 (最多10次，收敛条件：相邻两次fly_time差 <0.001)
-  bool converged = false;
-  double prev_fly_time = trajectory0.fly_time;
-  tools::Trajectory current_traj = trajectory0;
-
-  for (int iter = 0; iter < 10; ++iter) {
-    // 从原始 posterior 状态外推到命中时刻，不累积上一轮的外推。
-    const auto iter_target = base.at(dt0 + prev_fly_time);
-
-    // 计算瞄准点
-    auto aim_point = choose_aim_point(iter_target);
-    debug_aim_point = aim_point;
-    if (!aim_point.valid) {
-      return {false, false, 0, 0};
-    }
-
-    // 计算新弹道
-    Eigen::Vector3d xyz = aim_point.xyza.head(3);
-    double d = std::sqrt(xyz.x() * xyz.x() + xyz.y() * xyz.y());
-    current_traj = tools::Trajectory(bullet_speed, d, xyz.z());
-
-    // 检查弹道是否可解
-    if (current_traj.unsolvable) {
-      tools::logger()->debug(
-        "[Aimer] Unsolvable trajectory in iter {}: speed={:.2f}, d={:.2f}, z={:.2f}", iter + 1,
-        bullet_speed, d, xyz.z());
-      debug_aim_point.valid = false;
-      return {false, false, 0, 0};
-    }
-
-    // 检查收敛条件
-    if (std::abs(current_traj.fly_time - prev_fly_time) < 0.001) {
-      converged = true;
-      break;
-    }
-    prev_fly_time = current_traj.fly_time;
-  }
-
-  // 计算最终角度
-  if (!converged) {
-    debug_aim_point = {};
-    return {false, false, 0, 0};
-  }
-  Eigen::Vector3d final_xyz = debug_aim_point.xyza.head(3);
-  double yaw = std::atan2(final_xyz.y(), final_xyz.x()) + yaw_offset_;
-  double pitch = -(current_traj.pitch + pitch_offset_);  //世界坐标系下pitch向上为负
-  return {true, false, yaw, pitch};
+  return {true, false, control->yaw, control->pitch};
 }
-
-// io::Command Aimer::aim(
-//   std::list<Target> targets, std::chrono::steady_clock::time_point timestamp, double bullet_speed,
-//   io::ShootMode shoot_mode, bool to_now)
-// {
-//   double yaw_offset;
-//   if (shoot_mode == io::left_shoot && left_yaw_offset_.has_value()) {
-//     yaw_offset = left_yaw_offset_.value();
-//   } else if (shoot_mode == io::right_shoot && right_yaw_offset_.has_value()) {
-//     yaw_offset = right_yaw_offset_.value();
-//   } else {
-//     yaw_offset = yaw_offset_;
-//   }
-
-//   auto command = aim(targets, timestamp, bullet_speed, to_now);
-//   command.yaw = command.yaw - yaw_offset_ + yaw_offset;
-
-//   return command;
-// }
-
-AimPoint Aimer::choose_aim_point(const Target & target)
-{
-  const auto state = target.state();
-  std::vector<Eigen::Vector4d> armor_xyza_list = target.xyza_list();
-  auto armor_num = armor_xyza_list.size();
-  // Geometry readiness, not a legacy jump flag, determines usable plate groups.
-  const auto eligible = [&](int id) { return target.geometry_ready(id) || id == target.last_id(); };
-
-  // 整车旋转中心的球坐标yaw
-  auto center_yaw = std::atan2(state.y, state.x);
-
-  // 如果delta_angle为0，则该装甲板中心和整车中心的连线在世界坐标系的xy平面过原点
-  std::vector<double> delta_angle_list;
-  for (int i = 0; i < armor_num; i++) {
-    auto delta_angle = tools::limit_rad(armor_xyza_list[i][3] - center_yaw);
-    delta_angle_list.emplace_back(delta_angle);
-  }
-
-  // 不考虑小陀螺
-  if (std::abs(state.rotation_speed) <= 2.0) {
-    // 选择在可射击范围内的装甲板
-    std::vector<int> id_list;
-    for (int i = 0; i < armor_num; i++) {
-      if (!eligible(i)) continue;
-      if (std::abs(delta_angle_list[i]) > 60 / 57.3) continue;
-      id_list.push_back(i);
-    }
-    // 绝无可能
-    if (id_list.empty()) {
-      lock_id_ = -1;
-      return {};
-    }
-
-    // 锁定模式：防止在两个都呈45度的装甲板之间来回切换
-    if (id_list.size() > 1) {
-      int id0 = id_list[0], id1 = id_list[1];
-
-      // 未处于锁定模式时，选择delta_angle绝对值较小的装甲板，进入锁定模式
-      if (lock_id_ != id0 && lock_id_ != id1)
-        lock_id_ = (std::abs(delta_angle_list[id0]) < std::abs(delta_angle_list[id1])) ? id0 : id1;
-
-      return {true, armor_xyza_list[lock_id_], lock_id_};
-    }
-
-    // 只有一个装甲板在可射击范围内时，退出锁定模式
-    lock_id_ = -1;
-    return {true, armor_xyza_list[id_list[0]], id_list[0]};
-  }
-
-  double coming_angle = comming_angle_;
-  double leaving_angle = leaving_angle_;
-  lock_id_ = -1;
-
-  // 在小陀螺时，一侧的装甲板不断出现，另一侧的装甲板不断消失，显然前者被打中的概率更高
-  for (int i = 0; i < armor_num; i++) {
-    if (!eligible(i)) continue;
-    if (std::abs(delta_angle_list[i]) > coming_angle) continue;
-    if (state.rotation_speed > 0 && delta_angle_list[i] < leaving_angle)
-      return {true, armor_xyza_list[i], i};
-    if (state.rotation_speed < 0 && delta_angle_list[i] > -leaving_angle)
-      return {true, armor_xyza_list[i], i};
-  }
-
-  return {};
-}
-
 }  // namespace auto_aim

@@ -41,6 +41,7 @@ if(EKF_ONLY)
     tasks/auto_aim/target.cpp
     tasks/auto_aim/tracker.cpp
     tasks/auto_aim/aimer.cpp
+    tasks/auto_aim/fire_control.cpp
     tools/trajectory.cpp)
   target_include_directories(ekf_core PUBLIC ${PROJECT_SOURCE_DIR} ${OpenCV_INCLUDE_DIRS})
   target_link_libraries(ekf_core PUBLIC Eigen3::Eigen yaml-cpp ${OpenCV_LIBS} fmt::fmt spdlog::spdlog nlohmann_json::nlohmann_json)
@@ -51,6 +52,9 @@ if(EKF_ONLY)
     target_link_libraries(ekf_algorithm_test PRIVATE ekf_core)
     add_test(NAME ekf_algorithm COMMAND ekf_algorithm_test
       ${PROJECT_SOURCE_DIR}/configs/daedalus.yaml ${PROJECT_SOURCE_DIR}/configs/sentry.yaml)
+    add_executable(fire_control_test tests/fire_control_test.cpp tasks/auto_aim/shooter.cpp)
+    target_link_libraries(fire_control_test PRIVATE ekf_core)
+    add_test(NAME fire_control COMMAND fire_control_test ${PROJECT_SOURCE_DIR}/configs/daedalus.yaml)
   endif()
   return()
 endif()

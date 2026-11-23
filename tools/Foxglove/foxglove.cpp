@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "tasks/auto_aim/shooter.hpp"
 #include "tools/logger.hpp"
 #include "tools/math_tools.hpp"
 
@@ -1375,7 +1376,8 @@ void FoxgloveServer::publish_tracker_markers(const std::list<auto_aim::Target> &
 void FoxgloveServer::publish_debug(
   double fps, const io::Command & command, const std::list<auto_aim::Target> & targets,
   const std::list<auto_aim::Armor> & armors, bool aim_valid, const Eigen::Vector4d & aim_xyza,
-  const Eigen::Vector3d & gimbal_ypr, const std::vector<io::SimTargetTruth> & truths)
+  const Eigen::Vector3d & gimbal_ypr, const std::vector<io::SimTargetTruth> & truths,
+  const auto_aim::FirePlan * fire_plan, const auto_aim::ShotDiagnostics * shot)
 {
   if (!impl_->debug_ch || !has_clients()) return;
 
@@ -1404,6 +1406,68 @@ void FoxgloveServer::publish_debug(
     dbg["tracking_pitch_error_deg"] = tools::limit_rad(command.pitch - gimbal_ypr[1]) * rad_to_deg;
   }
   dbg["shoot"] = command.shoot ? 1 : 0;
+  if (fire_plan) {
+    dbg["fire_plan_valid"] = fire_plan->valid ? 1 : 0;
+    dbg["fire_mode"] = auto_aim::fire_mode_name(fire_plan->mode);
+    dbg["fire_reason"] = fire_plan->reason;
+    dbg["fire_locked_plate"] = fire_plan->locked_plate;
+    dbg["fire_height_group"] = fire_plan->height_group;
+    dbg["fire_half_window_deg"] = fire_plan->half_window * rad_to_deg;
+    dbg["fire_enter_window_deg"] = fire_plan->enter_window * rad_to_deg;
+    dbg["fire_control_hit_dt"] = fire_plan->control_hit_dt;
+    dbg["fire_real_candidates"] = fire_plan->candidates.size();
+  }
+  if (shot) {
+    dbg["shoot_reason"] = shot->reason;
+    dbg["shoot_plate_id"] = shot->plate_id;
+    dbg["shoot_imu_age_ms"] = nullptr;
+    if (shot->imu_age_ms >= 0.) dbg["shoot_imu_age_ms"] = shot->imu_age_ms;
+    dbg["shoot_yaw_error_deg"] = nullptr;
+    dbg["shoot_pitch_error_deg"] = nullptr;
+    dbg["shoot_control_yaw_error_deg"] = nullptr;
+    dbg["shoot_control_pitch_error_deg"] = nullptr;
+    dbg["shoot_yaw_window_deg"] = nullptr;
+    dbg["shoot_pitch_lower_deg"] = nullptr;
+    dbg["shoot_pitch_upper_deg"] = nullptr;
+    if (shot->plate_id >= 0) {
+      dbg["shoot_yaw_error_deg"] = shot->yaw_error * rad_to_deg;
+      dbg["shoot_pitch_error_deg"] = shot->pitch_error * rad_to_deg;
+      dbg["shoot_control_yaw_error_deg"] = shot->control_yaw_error * rad_to_deg;
+      dbg["shoot_control_pitch_error_deg"] = shot->control_pitch_error * rad_to_deg;
+      dbg["shoot_yaw_window_deg"] = shot->yaw_window * rad_to_deg;
+      dbg["shoot_pitch_lower_deg"] = shot->pitch_lower * rad_to_deg;
+      dbg["shoot_pitch_upper_deg"] = shot->pitch_upper * rad_to_deg;
+    }
+  }
+  dbg["fire_status"] = nlohmann::json::array();
+  const auto fire_status_row =
+    [&dbg](const std::string & name, const std::string & value, const std::string & meaning) {
+      dbg["fire_status"].push_back({{"项目", name}, {"当前", value}, {"含义", meaning}});
+    };
+  if (fire_plan) {
+    const auto mode = fire_plan->mode == auto_aim::FireMode::track      ? "跟板"
+                      : fire_plan->mode == auto_aim::FireMode::boundary ? "边界等待"
+                                                                        : "中心守候";
+    fire_status_row("控制模式", fire_plan->valid ? mode : "无有效计划", fire_plan->reason);
+    fire_status_row(
+      "锁定板", std::to_string(fire_plan->locked_plate), "模型板号 0–3；-1 表示虚拟控制点或无锁板");
+    fire_status_row(
+      "高度组", std::to_string(fire_plan->height_group),
+      "0 对应板 0/2，1 对应板 1/3；中心模式保持组别");
+    fire_status_row(
+      "真实候选", std::to_string(fire_plan->candidates.size()),
+      "已完成独立弹道预测的正面候选板数量");
+  }
+  if (shot) {
+    fire_status_row("发弹判定", shot->reason, "allowed 表示本帧通过；其余原因见布局说明");
+    fire_status_row(
+      "评估板", std::to_string(shot->plate_id),
+      "误差曲线对应此板；-1 表示未评估，切板可能使曲线跳变");
+    fire_status_row(
+      "IMU 年龄", shot->imu_age_ms >= 0. ? std::to_string(shot->imu_age_ms) + " ms" : "未获取",
+      "最新样本的主机接收年龄");
+  }
+  fire_status_row("发弹指令", command.shoot ? "允许" : "禁止", "本帧发送的许可，不代表已实际发射");
   dbg["armors"] = static_cast<int>(armors.size());
   dbg["targets"] = static_cast<int>(targets.size());
   dbg["pixel_nis_max"] = nullptr;

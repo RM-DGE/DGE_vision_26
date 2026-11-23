@@ -267,6 +267,7 @@ int main(int argc, char * argv[])
   auto_aim::Tracker tracker(config_path, solver);
   auto_aim::Aimer aimer(config_path);
   auto_aim::Shooter shooter(config_path);
+  std::size_t fire_track_id = 0;
 
   tools::FoxgloveServer foxglove(8765);
   foxglove.configure_camera(config_path);
@@ -298,12 +299,17 @@ int main(int argc, char * argv[])
     // 3. 识别与解算
     auto armors = detector.detect(img);
     auto targets = tracker.track(armors, t);
+    const auto track_id = tracker.runtime_stats().track_id;
+    if (track_id != fire_track_id) {
+      aimer.reset();
+      fire_track_id = track_id;
+    }
     auto command = aimer.aim(targets, t, cboard.bullet_speed);
 
     // 射击逻辑
-    // Keep the exposure-time solver pose for vision; fire uses the newest real IMU sample.
-    command.shoot = shooter.shoot(command, aimer, targets, cboard.latest_imu(), solver);
-    // Image diagnostics still describe the exposure-time pose.
+    // 视觉使用图像对应姿态，发弹检查使用最新真实 IMU 样本。
+    command.shoot = shooter.shoot(command, aimer.fire_plan(), cboard.latest_imu(), solver);
+    // 图像诊断曲线记录图像对应时刻的姿态。
     const Eigen::Vector3d current_ypr = tools::eulers(solver.R_gimbal2world(), 2, 1, 0);
 
     // 4. 发送数据
@@ -326,7 +332,9 @@ int main(int argc, char * argv[])
     foxglove.publish_tf(gimbal_world_q);
     foxglove.publish_scene(armors, targets, aim_valid, aim_xyza, gimbal_world_q);
     foxglove.publish_prediction(targets);
-    foxglove.publish_debug(fps, command, targets, armors, aim_valid, aim_xyza, current_ypr);
+    foxglove.publish_debug(
+      fps, command, targets, armors, aim_valid, aim_xyza, current_ypr, {}, &aimer.fire_plan(),
+      &shooter.diagnostics());
 
     // 本地窗口与 Foxglove 使用同一份画面，原始图像供相机话题使用。
     if (!display && !foxglove.has_clients()) continue;
@@ -373,7 +381,9 @@ int main(int argc, char * argv[])
       window, text_angles, cv::Point(10, 40), font, scale, cv::Scalar(0, 255, 0), thickness);
     // 3. 第三行：Shoot 0/1 (红色)
     // Shoot 状态通过三目运算符转换为 1 或 0
-    std::string text_shoot = fmt::format("Shoot: {}", command.shoot ? 1 : 0);
+    std::string text_shoot = fmt::format(
+      "Shoot: {}  {}  plate {}", command.shoot ? 1 : 0,
+      auto_aim::fire_mode_name(aimer.fire_plan().mode), aimer.fire_plan().locked_plate);
     cv::putText(
       window, text_shoot, cv::Point(10, 60), font, scale, cv::Scalar(0, 0, 255), thickness);
 

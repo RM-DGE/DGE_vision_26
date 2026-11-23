@@ -1,17 +1,22 @@
 #ifndef TOOLS__FOXGLOVE_HPP
 #define TOOLS__FOXGLOVE_HPP
 
+#include <Eigen/Dense>
 #include <list>
 #include <memory>
-#include <string>
-
-#include <Eigen/Dense>
 #include <opencv2/opencv.hpp>
+#include <string>
 
 #include "io/camera.hpp"
 #include "io/command.hpp"
 #include "tasks/auto_aim/armor.hpp"
 #include "tasks/auto_aim/target.hpp"
+
+namespace auto_aim
+{
+struct FirePlan;
+struct ShotDiagnostics;
+}  // namespace auto_aim
 
 namespace tools
 {
@@ -40,11 +45,13 @@ public:
   // 3D 面板 Marker 话题（CDR 编码 visualization_msgs/msg/MarkerArray）
   void publish_detector_markers(const std::list<auto_aim::Armor> & armors);   // /detector/marker
   void publish_tracker_markers(const std::list<auto_aim::Target> & targets);  // /tracker/marker
-  void publish_debug(                                                   // /dge/debug
+  void publish_debug(                                                         // /dge/debug
     double fps, const io::Command & command, const std::list<auto_aim::Target> & targets,
     const std::list<auto_aim::Armor> & armors, bool aim_valid, const Eigen::Vector4d & aim_xyza,
     const Eigen::Vector3d & gimbal_ypr = Eigen::Vector3d::Zero(),
-    const std::vector<io::SimTargetTruth> & truths = {});
+    const std::vector<io::SimTargetTruth> & truths = {},
+    const auto_aim::FirePlan * fire_plan = nullptr,
+    const auto_aim::ShotDiagnostics * shot = nullptr);
 
   // 一次性：读取配置里的相机内参/外参，并发布 /camera_info
   void configure_camera(const std::string & config_path);

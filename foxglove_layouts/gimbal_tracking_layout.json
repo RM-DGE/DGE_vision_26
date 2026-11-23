@@ -130,7 +130,7 @@
       "foxglovePanelTitle": "3D 跟踪与预测"
     },
     "Plot!gimbal_tracking_1": {
-      "foxglovePanelTitle": "Yaw 跟踪：指令 / IMU",
+      "foxglovePanelTitle": "Yaw 指令 / 图像时刻 IMU",
       "paths": [
         {
           "value": "/dge/debug.command_yaw_deg",
@@ -142,7 +142,7 @@
         },
         {
           "value": "/dge/debug.gimbal_yaw_deg",
-          "label": "Yaw 反馈",
+          "label": "Yaw 图像时刻反馈",
           "enabled": true,
           "color": "#fb923c",
           "timestampMethod": "receiveTime",
@@ -160,7 +160,7 @@
       "yAxisLabel": "°"
     },
     "Plot!gimbal_tracking_2": {
-      "foxglovePanelTitle": "Pitch 跟踪：指令 / IMU",
+      "foxglovePanelTitle": "Pitch 指令 / 图像时刻 IMU",
       "paths": [
         {
           "value": "/dge/debug.command_pitch_deg",
@@ -172,7 +172,7 @@
         },
         {
           "value": "/dge/debug.gimbal_pitch_deg",
-          "label": "Pitch 反馈",
+          "label": "Pitch 图像时刻反馈",
           "enabled": true,
           "color": "#fb923c",
           "timestampMethod": "receiveTime",
@@ -190,21 +190,37 @@
       "yAxisLabel": "°"
     },
     "Plot!gimbal_tracking_3": {
-      "foxglovePanelTitle": "跟随误差：指令 − IMU",
+      "foxglovePanelTitle": "Yaw 发弹误差 / 接受窗口",
       "paths": [
         {
-          "value": "/dge/debug.tracking_yaw_error_deg",
-          "label": "Yaw 误差",
+          "value": "/dge/debug.shoot_yaw_error_deg",
+          "label": "最新姿态 − 候选弹道角",
           "enabled": true,
           "color": "#22d3ee",
           "timestampMethod": "receiveTime",
           "showLine": true
         },
         {
-          "value": "/dge/debug.tracking_pitch_error_deg",
-          "label": "Pitch 误差",
+          "value": "/dge/debug.shoot_control_yaw_error_deg",
+          "label": "控制指令 − 候选弹道角",
           "enabled": true,
           "color": "#fb923c",
+          "timestampMethod": "receiveTime",
+          "showLine": true
+        },
+        {
+          "value": "/dge/debug.shoot_yaw_window_deg",
+          "label": "接受上界",
+          "enabled": true,
+          "color": "#a78bfa",
+          "timestampMethod": "receiveTime",
+          "showLine": true
+        },
+        {
+          "value": "/dge/debug.shoot_yaw_window_deg.@mul(-1)",
+          "label": "接受下界",
+          "enabled": true,
+          "color": "#34d399",
           "timestampMethod": "receiveTime",
           "showLine": true
         }
@@ -223,7 +239,7 @@
       "foxglovePanelTitle": "目标旋转角速度",
       "paths": [
         {
-          "value": "/dge/debug.state[7].@mul(57.29577951308232)",
+          "value": "/dge/debug.state[7]",
           "label": "EKF 估计转速",
           "enabled": true,
           "color": "#22d3ee",
@@ -239,10 +255,10 @@
       "isSynced": true,
       "xAxisVal": "timestamp",
       "followingViewWidth": 10,
-      "yAxisLabel": "°/s"
+      "yAxisLabel": "rad/s"
     },
     "Plot!gimbal_tracking_5": {
-      "foxglovePanelTitle": "有效状态与开火指令",
+      "foxglovePanelTitle": "有效状态与发弹指令",
       "paths": [
         {
           "value": "/dge/debug.target_valid",
@@ -253,8 +269,8 @@
           "showLine": true
         },
         {
-          "value": "/dge/debug.aim_valid",
-          "label": "瞄准有效",
+          "value": "/dge/debug.fire_plan_valid",
+          "label": "火控计划有效",
           "enabled": true,
           "color": "#fb923c",
           "timestampMethod": "receiveTime",
@@ -270,7 +286,7 @@
         },
         {
           "value": "/dge/debug.shoot",
-          "label": "开火指令",
+          "label": "发弹指令",
           "enabled": true,
           "color": "#34d399",
           "timestampMethod": "receiveTime",
@@ -286,6 +302,108 @@
       "xAxisVal": "timestamp",
       "followingViewWidth": 10,
       "yAxisLabel": "0 / 1"
+    },
+    "Plot!fire_pitch": {
+      "foxglovePanelTitle": "Pitch 发弹误差 / 接受窗口",
+      "paths": [
+        {
+          "value": "/dge/debug.shoot_pitch_error_deg",
+          "label": "最新姿态 − 候选弹道角",
+          "enabled": true,
+          "color": "#22d3ee",
+          "timestampMethod": "receiveTime",
+          "showLine": true
+        },
+        {
+          "value": "/dge/debug.shoot_control_pitch_error_deg",
+          "label": "控制指令 − 候选弹道角",
+          "enabled": true,
+          "color": "#fb923c",
+          "timestampMethod": "receiveTime",
+          "showLine": true
+        },
+        {
+          "value": "/dge/debug.shoot_pitch_upper_deg",
+          "label": "接受上界",
+          "enabled": true,
+          "color": "#a78bfa",
+          "timestampMethod": "receiveTime",
+          "showLine": true
+        },
+        {
+          "value": "/dge/debug.shoot_pitch_lower_deg",
+          "label": "接受下界",
+          "enabled": true,
+          "color": "#34d399",
+          "timestampMethod": "receiveTime",
+          "showLine": true
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "top",
+      "showPlotValuesInLegend": true,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "followingViewWidth": 10,
+      "yAxisLabel": "°"
+    },
+    "Plot!fire_window": {
+      "foxglovePanelTitle": "跟踪窗口（目标本体半角）",
+      "paths": [
+        {
+          "value": "/dge/debug.fire_half_window_deg",
+          "label": "旧板保留半窗",
+          "enabled": true,
+          "color": "#22d3ee",
+          "timestampMethod": "receiveTime",
+          "showLine": true
+        },
+        {
+          "value": "/dge/debug.fire_enter_window_deg",
+          "label": "新板进入半窗",
+          "enabled": true,
+          "color": "#fb923c",
+          "timestampMethod": "receiveTime",
+          "showLine": true
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "top",
+      "showPlotValuesInLegend": true,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "followingViewWidth": 10,
+      "yAxisLabel": "°"
+    },
+    "Plot!fire_imu": {
+      "foxglovePanelTitle": "发弹 IMU 接收年龄",
+      "paths": [
+        {
+          "value": "/dge/debug.shoot_imu_age_ms",
+          "label": "最新样本年龄",
+          "enabled": true,
+          "color": "#22d3ee",
+          "timestampMethod": "receiveTime",
+          "showLine": true
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "top",
+      "showPlotValuesInLegend": true,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "followingViewWidth": 10,
+      "yAxisLabel": "ms"
+    },
+    "Table!fire_status": {
+      "foxglovePanelTitle": "火控状态与发弹原因",
+      "topicPath": "/dge/debug.fire_status"
     }
   },
   "globalVariables": {},
@@ -297,31 +415,51 @@
     "direction": "row",
     "first": {
       "direction": "column",
-      "first": "ImageViewPanel!dge_img",
-      "second": "3D!dge_3d",
-      "splitPercentage": 45
+      "first": {
+        "direction": "column",
+        "first": "ImageViewPanel!dge_img",
+        "second": "3D!dge_3d",
+        "splitPercentage": 50
+      },
+      "second": "Table!fire_status",
+      "splitPercentage": 65
     },
     "second": {
       "direction": "column",
       "first": {
-        "direction": "row",
-        "first": "Plot!gimbal_tracking_1",
-        "second": "Plot!gimbal_tracking_2",
+        "direction": "column",
+        "first": {
+          "direction": "row",
+          "first": "Plot!gimbal_tracking_1",
+          "second": "Plot!gimbal_tracking_2",
+          "splitPercentage": 50
+        },
+        "second": {
+          "direction": "row",
+          "first": "Plot!gimbal_tracking_3",
+          "second": "Plot!fire_pitch",
+          "splitPercentage": 50
+        },
         "splitPercentage": 50
       },
       "second": {
         "direction": "column",
         "first": {
           "direction": "row",
-          "first": "Plot!gimbal_tracking_3",
+          "first": "Plot!fire_window",
           "second": "Plot!gimbal_tracking_4",
           "splitPercentage": 50
         },
-        "second": "Plot!gimbal_tracking_5",
+        "second": {
+          "direction": "row",
+          "first": "Plot!fire_imu",
+          "second": "Plot!gimbal_tracking_5",
+          "splitPercentage": 50
+        },
         "splitPercentage": 50
       },
-      "splitPercentage": 33.3333
+      "splitPercentage": 50
     },
-    "splitPercentage": 38
+    "splitPercentage": 36
   }
 }

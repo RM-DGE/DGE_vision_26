@@ -5,18 +5,11 @@
 #include <chrono>
 #include <list>
 
+#include "fire_control.hpp"
 #include "io/command.hpp"
-#include "target.hpp"
 
 namespace auto_aim
 {
-
-struct AimPoint
-{
-  bool valid = false;
-  Eigen::Vector4d xyza = Eigen::Vector4d::Zero();
-  int armor_id = -1;
-};
 
 class Aimer
 {
@@ -27,22 +20,21 @@ public:
     std::list<Target> targets, std::chrono::steady_clock::time_point timestamp, double bullet_speed,
     bool to_now = true);
 
-  // io::Command aim(
-  //   std::list<Target> targets, std::chrono::steady_clock::time_point timestamp, double bullet_speed,
-  //   io::ShootMode shoot_mode, bool to_now = true);
+  const FirePlan & fire_plan() const { return plan_; }
+  void reset();
 
 private:
+  FireControl fire_control_;
+  FirePlan plan_;
   double yaw_offset_;
-  // std::optional<double> left_yaw_offset_, right_yaw_offset_;
   double pitch_offset_;
-  double comming_angle_;
-  double leaving_angle_;
-  int lock_id_ = -1;
   double high_speed_delay_time_;
   double low_speed_delay_time_;
   double decision_speed_;
 
-  AimPoint choose_aim_point(const Target & target);
+  std::optional<FireCandidate> solve_point(
+    const Target & base, const FireSelection & selection, int armor_id, double delay,
+    double bullet_speed) const;
 };
 
 }  // namespace auto_aim

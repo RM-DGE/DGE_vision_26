@@ -1,5 +1,7 @@
 # 湖北第二师范学院潜云DGE战队26赛季自瞄算法仓库
 
+当前火控版本 v0.71 接入 RMCS 锯齿波跟踪窗口、三模式状态管理和真实板双轴发弹检查。配置迁移与验收范围见 [v0.71 版本说明](doc/RobotModel4_v0.71.md)，调试时重新导入 [云台跟踪布局](foxglove_layouts/gimbal_tracking_layout.json)。
+
 ## 说明
 - 完全参考同济大学SuperPower战队25赛季自瞄算法开源设计。
 - 仅保留了哨兵RMUL所需代码，详细请见原仓库[sp_vision_25](https://github.com/TongjiSuperPower/sp_vision_25)。
