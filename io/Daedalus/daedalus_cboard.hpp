@@ -23,9 +23,10 @@ class DaedalusCBoard : public CBoardBase
 public:
   explicit DaedalusCBoard(const std::string & config_path)
   {
-    auto & shared = DaedalusShared::instance(config_path);  // 确保单例已初始化
+    DaedalusShared::instance(config_path);
     if (auto yaml = YAML::LoadFile(config_path); yaml["daedalus"]) {
       auto d = yaml["daedalus"];
+      bullet_speed = d["bullet_speed"].as<double>();
       if (d["smooth_alpha"]) smooth_alpha_ = std::clamp(d["smooth_alpha"].as<double>(), 0.05, 1.0);
       // 零位修正（deg）：自瞄对静止目标稳定偏向一侧时标定。
       // 云台偏左 → yaw_trim 取正把指令往右拉；先从 ±1deg 试起。
@@ -74,14 +75,7 @@ public:
   {
     auto & shared = DaedalusShared::instance("");
 
-    // 无有效目标时不要驱动仿真器云台。
-    // 仿真器 GimbalCmd 虽没有 control 使能位，但它用 distance_m == -1 表示
-    // “solver 无解”：收到后 remove::<GimbalAimTracker>()，云台不再被 PID 驱动、
-    // 原地保持（见 talos/plugin.rs process_subscription）。
-    // 旧逻辑在 control=0 时回发“当前云台姿态”，但那条路要经过 tools::eulers 反解、
-    // yaw_sign/pitch_sign、再被仿真器 from_solver_degrees 做 -90°，两者约定不同，
-    // 根本不是恒等映射 —— 结果是把云台拉到固定的错误姿态（按 F5 后“头突然摆向
-    // 一侧”就是这个）。正确做法是直接发无解哨兵，让仿真器松手。
+    // Daedalus 用 distance_m = -1 表示无控制指令。
     if (!command.control) {
       smoothed_ = false;
       shared.client->send_gimbal_cmd(0.0f, 0.0f, -1.0f, false);

@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "tasks/auto_aim/shooter.hpp"
+#include "tasks/auto_aim/tracker.hpp"
 #include "tools/logger.hpp"
 #include "tools/math_tools.hpp"
 
@@ -453,12 +454,12 @@ struct FoxgloveServer::Impl
   uint64_t last_image_ns = 0;
 
   // 上一帧跟踪状态（/tracker/info 的抖动指标 position_diff / yaw_diff）
-  bool has_last_target = false;
+  std::size_t last_track_id = 0;
   Eigen::Vector3d last_center = Eigen::Vector3d::Zero();
   double last_yaw = 0.0;
 
   // 仿真真值位置与 odom 之间存在固定平移；首次锁定时对齐，之后只比较相对误差。
-  bool has_gt_offset = false;
+  std::optional<std::size_t> gt_track_id;
   Eigen::Vector2d gt_offset = Eigen::Vector2d::Zero();
 
   // 相机外参：gimbal_link -> camera_optical_frame
@@ -522,8 +523,9 @@ FoxgloveServer::FoxgloveServer(int port, std::string name) : impl_(std::make_uni
     logger()->error("foxglove: create /camera/image: {}", foxglove::strerror(ch.error()));
   }
 
-  if (auto ch = CompressedImageChannel::create("/detector/result_img/compressed", impl_->context);
-      ch) {
+  if (
+    auto ch = CompressedImageChannel::create("/detector/result_img/compressed", impl_->context);
+    ch) {
     impl_->result_img_ch = std::move(*ch);
   } else {
     logger()->error(
@@ -542,8 +544,9 @@ FoxgloveServer::FoxgloveServer(int port, std::string name) : impl_(std::make_uni
     logger()->error("foxglove: create /camera/annotations: {}", foxglove::strerror(ch.error()));
   }
 
-  if (auto ch = foxglove::RawChannel::create("/dge/debug", "json", std::nullopt, impl_->context);
-      ch) {
+  if (
+    auto ch = foxglove::RawChannel::create("/dge/debug", "json", std::nullopt, impl_->context);
+    ch) {
     impl_->debug_ch = std::move(*ch);
   } else {
     logger()->error("foxglove: create /dge/debug: {}", foxglove::strerror(ch.error()));
@@ -582,43 +585,49 @@ FoxgloveServer::FoxgloveServer(int port, std::string name) : impl_(std::make_uni
       name, "jsonschema", reinterpret_cast<const std::byte *>(object_schema_text.data()),
       object_schema_text.size()};
   };
-  if (auto ch = foxglove::RawChannel::create(
-        "/tracker/target", "json", json_schema("auto_aim_interfaces/msg/Target"), impl_->context);
-      ch)
+  if (
+    auto ch = foxglove::RawChannel::create(
+      "/tracker/target", "json", json_schema("auto_aim_interfaces/msg/Target"), impl_->context);
+    ch)
     impl_->rm_target_ch = std::move(*ch);
-  if (auto ch = foxglove::RawChannel::create(
-        "/tracker/info", "json", json_schema("auto_aim_interfaces/msg/TrackerInfo"),
-        impl_->context);
-      ch)
+  if (
+    auto ch = foxglove::RawChannel::create(
+      "/tracker/info", "json", json_schema("auto_aim_interfaces/msg/TrackerInfo"), impl_->context);
+    ch)
     impl_->rm_info_ch = std::move(*ch);
-  if (auto ch = foxglove::RawChannel::create(
-        "/detector/armors", "json", json_schema("auto_aim_interfaces/msg/Armors"), impl_->context);
-      ch)
+  if (
+    auto ch = foxglove::RawChannel::create(
+      "/detector/armors", "json", json_schema("auto_aim_interfaces/msg/Armors"), impl_->context);
+    ch)
     impl_->rm_armors_ch = std::move(*ch);
 
   // 3D 面板 Marker 话题：cdr 编码 + ros2msg schema（与 ros2_foxglove_bridge 相同）
   const auto & ma_text = marker_array_schema();
-  if (auto ch = foxglove::RawChannel::create(
-        "/detector/marker", "cdr", cdr_schema("visualization_msgs/msg/MarkerArray", ma_text),
-        impl_->context);
-      ch)
+  if (
+    auto ch = foxglove::RawChannel::create(
+      "/detector/marker", "cdr", cdr_schema("visualization_msgs/msg/MarkerArray", ma_text),
+      impl_->context);
+    ch)
     impl_->detector_marker_ch = std::move(*ch);
-  if (auto ch = foxglove::RawChannel::create(
-        "/tracker/marker", "cdr", cdr_schema("visualization_msgs/msg/MarkerArray", ma_text),
-        impl_->context);
-      ch)
+  if (
+    auto ch = foxglove::RawChannel::create(
+      "/tracker/marker", "cdr", cdr_schema("visualization_msgs/msg/MarkerArray", ma_text),
+      impl_->context);
+    ch)
     impl_->tracker_marker_ch = std::move(*ch);
 
   const auto & ps_text = point_stamped_schema();
-  if (auto ch = foxglove::RawChannel::create(
-        "/aiming_point", "cdr", cdr_schema("geometry_msgs/msg/PointStamped", ps_text),
-        impl_->context);
-      ch)
+  if (
+    auto ch = foxglove::RawChannel::create(
+      "/aiming_point", "cdr", cdr_schema("geometry_msgs/msg/PointStamped", ps_text),
+      impl_->context);
+    ch)
     impl_->aiming_point_ch = std::move(*ch);
 
-  if (auto ch = foxglove::RawChannel::create(
-        "/sim/ground_truth", "json", json_schema("dge.sim.GroundTruth"), impl_->context);
-      ch)
+  if (
+    auto ch = foxglove::RawChannel::create(
+      "/sim/ground_truth", "json", json_schema("dge.sim.GroundTruth"), impl_->context);
+    ch)
     impl_->gt_ch = std::move(*ch);
 
   logger()->info("foxglove: WebSocket server on ws://0.0.0.0:{}", port);
@@ -673,24 +682,20 @@ void FoxgloveServer::configure_camera(const std::string & config_path)
   const double cy = camera_matrix[5];
 
   // 外参：camera_optical_frame 在 gimbal_link 下的位姿
-  impl_->camera_rotation = Eigen::Quaterniond(Eigen::Matrix3d(
-    Eigen::Map<const Eigen::Matrix<double, 3, 3, Eigen::RowMajor>>(r_camera2gimbal.data())));
+  impl_->camera_rotation = Eigen::Quaterniond(
+    Eigen::Matrix3d(
+      Eigen::Map<const Eigen::Matrix<double, 3, 3, Eigen::RowMajor>>(r_camera2gimbal.data())));
   impl_->camera_translation =
     Eigen::Vector3d(t_camera2gimbal[0], t_camera2gimbal[1], t_camera2gimbal[2]);
 
-  const uint64_t ns = now_ns();
   CameraCalibration calib;
-  calib.timestamp = to_timestamp(ns);
   calib.frame_id = "camera_optical_frame";
-  calib.width = 1440;
-  calib.height = 1080;
   calib.distortion_model = "plumb_bob";
   calib.d = distort;
   calib.k = {fx, 0.0, cx, 0.0, fy, cy, 0.0, 0.0, 1.0};
   calib.r = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
   calib.p = {fx, 0.0, cx, 0.0, 0.0, fy, cy, 0.0, 0.0, 0.0, 1.0, 0.0};
-  impl_->camera_calibration = calib;
-  impl_->camera_info_ch->log(calib, ns);
+  impl_->camera_calibration = std::move(calib);
 
   logger()->info(
     "foxglove: camera fx={:.2f} fy={:.2f} cx={:.2f} cy={:.2f}, extrinsics t=({:.3f},{:.3f},{:.3f})",
@@ -703,12 +708,6 @@ void FoxgloveServer::publish_tf(const Eigen::Quaterniond & gimbal_world_q)
   if (!impl_->tf_ch || !has_clients()) return;
 
   const uint64_t ns = now_ns();
-  // 客户端通常晚于进程启动连接，随 TF 重发内参，避免错过一次性消息。
-  if (impl_->camera_info_ch && impl_->camera_calibration) {
-    auto calib = *impl_->camera_calibration;
-    calib.timestamp = to_timestamp(ns);
-    impl_->camera_info_ch->log(calib, ns);
-  }
   FrameTransforms msg;
 
   {
@@ -735,8 +734,9 @@ void FoxgloveServer::publish_tf(const Eigen::Quaterniond & gimbal_world_q)
 }
 
 void FoxgloveServer::publish_scene(
-  const std::list<auto_aim::Armor> & armors, const std::list<auto_aim::Target> & targets,
-  bool aim_valid, const Eigen::Vector4d & aim_xyza, const Eigen::Quaterniond & gimbal_world_q)
+  const auto_aim::Tracker & tracker, const std::list<auto_aim::Armor> & armors,
+  const std::list<auto_aim::Target> & targets, bool aim_valid, const Eigen::Vector4d & aim_xyza,
+  const Eigen::Quaterniond & gimbal_world_q)
 {
   if (!impl_->scene_ch || !has_clients()) return;
 
@@ -796,7 +796,7 @@ void FoxgloveServer::publish_scene(
 
       // 旋转圆环：r1（蓝）位于下排装甲板高度，r2（橙）位于上排高度
       const double radius = state.radius_forward;
-      const double radius_2 = (xyza_list.size() >= 4) ? state.radius_lateral : state.radius_forward;
+      const double radius_2 = state.radius_lateral;
       const double r1_z = state.z;
       const double r2_z = state.z + state.height_lateral;
       constexpr int kSegments = 48;
@@ -813,12 +813,13 @@ void FoxgloveServer::publish_scene(
         entity.lines.push_back(ring);
       };
       add_ring(radius, r1_z, make_color(0.38, 0.65, 1.0, 0.6));
-      if (radius_2 > radius + 0.005) add_ring(radius_2, r2_z, make_color(1.0, 0.57, 0.25, 0.6));
+      if (std::abs(radius_2 - radius) > .005 || std::abs(state.height_lateral) > .005)
+        add_ring(radius_2, r2_z, make_color(1.0, 0.57, 0.25, 0.6));
 
       // EKF XY 协方差椭圆（1σ / 2σ），直接看滤波器的不确定性和一致性。
       {
-        const auto diag = target.diagnostics();
-        Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> eig(diag.covariance_xy);
+        Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> eig(
+          tracker.model().covariance().topLeftCorner<2, 2>());
         if (eig.info() == Eigen::Success) {
           const auto & evalues = eig.eigenvalues();
           const auto & evectors = eig.eigenvectors();
@@ -1044,6 +1045,13 @@ void FoxgloveServer::publish_image(const cv::Mat & bgr, int quality, const cv::M
   const uint64_t ns = now_ns();
   if (ns - impl_->last_image_ns < 66000000ULL) return;
   impl_->last_image_ns = ns;
+  if (impl_->camera_info_ch && impl_->camera_calibration) {
+    auto & calib = *impl_->camera_calibration;
+    calib.width = bgr.cols;
+    calib.height = bgr.rows;
+    calib.timestamp = to_timestamp(ns);
+    impl_->camera_info_ch->log(calib, ns);
+  }
 
   std::vector<uint8_t> buf;
   std::vector<int> params{cv::IMWRITE_JPEG_QUALITY, quality};
@@ -1143,13 +1151,13 @@ void FoxgloveServer::publish_annotations(const std::list<auto_aim::Armor> & armo
 
 void FoxgloveServer::publish_rmvision(
   const std::list<auto_aim::Armor> & armors, const std::list<auto_aim::Target> & targets,
-  const Eigen::Vector4d & aim_xyza)
+  const Eigen::Vector4d & aim_xyza, cv::Size image_size)
 {
   if (!has_clients()) return;
   const uint64_t ns = now_ns();
   nlohmann::json header = {
     {"stamp", {{"sec", ns / 1000000000ULL}, {"nanosec", ns % 1000000000ULL}}},
-    {"frame_id", "camera_optical_frame"}};
+    {"frame_id", "odom"}};
   if (impl_->rm_armors_ch) {
     nlohmann::json msg = {{"header", header}, {"armors", nlohmann::json::array()}};
     for (const auto & a : armors) {
@@ -1158,18 +1166,20 @@ void FoxgloveServer::publish_rmvision(
       item["number"] = auto_aim::ARMOR_NAMES.at(static_cast<size_t>(a.name));
       item["type"] = auto_aim::ARMOR_TYPES.at(static_cast<size_t>(a.type));
       item["distance_to_image_center"] =
-        static_cast<float>(std::hypot(a.center.x - 720.0, a.center.y - 540.0));
+        std::hypot(a.center.x - .5 * image_size.width, a.center.y - .5 * image_size.height);
+      const auto & p = a.xyz_in_world;
+      const auto & ypr = a.ypr_in_world;
+      const Eigen::Quaterniond q = Eigen::AngleAxisd(ypr[0], Eigen::Vector3d::UnitZ()) *
+                                   Eigen::AngleAxisd(ypr[1], Eigen::Vector3d::UnitY()) *
+                                   Eigen::AngleAxisd(ypr[2], Eigen::Vector3d::UnitX());
       item["pose"] = {
-        {"position",
-         {{"x", a.xyz_in_gimbal.x()}, {"y", a.xyz_in_gimbal.y()}, {"z", a.xyz_in_gimbal.z()}}},
-        {"orientation", {{"x", 0.0}, {"y", 0.0}, {"z", 0.0}, {"w", 1.0}}}};
+        {"position", {{"x", p.x()}, {"y", p.y()}, {"z", p.z()}}},
+        {"orientation", {{"x", q.x()}, {"y", q.y()}, {"z", q.z()}, {"w", q.w()}}}};
       msg["armors"].push_back(std::move(item));
     }
     const auto data = msg.dump();
     impl_->rm_armors_ch->log(reinterpret_cast<const std::byte *>(data.data()), data.size(), ns);
   }
-  nlohmann::json info_header = {
-    {"stamp", {{"sec", ns / 1000000000ULL}, {"nanosec", ns % 1000000000ULL}}}};
   if (impl_->rm_target_ch) {
     nlohmann::json msg = {
       {"header", header},
@@ -1186,18 +1196,15 @@ void FoxgloveServer::publish_rmvision(
     if (!targets.empty()) {
       const auto & t = targets.front();
       const auto state = t.state();
-      const int armor_num = static_cast<int>(t.armor_count());
-      const double r1 = state.radius_forward;
-      const double r2 = (armor_num >= 4) ? state.radius_lateral : state.radius_forward;
       msg["tracking"] = true;
-      msg["armors_num"] = armor_num;
+      msg["armors_num"] = 4;
       msg["position"] = {{"x", state.x}, {"y", state.y}, {"z", state.z}};
       msg["velocity"] = {{"x", state.vx}, {"y", state.vy}, {"z", state.vz}};
       msg["yaw"] = state.rotation_angle;
       msg["v_yaw"] = state.rotation_speed;
       msg["id"] = auto_aim::ARMOR_NAMES.at(static_cast<size_t>(t.name));
-      msg["radius_1"] = r1;
-      msg["radius_2"] = r2;
+      msg["radius_1"] = state.radius_forward;
+      msg["radius_2"] = state.radius_lateral;
       msg["dz"] = state.height_lateral;
     }
     const auto data = msg.dump();
@@ -1209,18 +1216,18 @@ void FoxgloveServer::publish_rmvision(
     if (!targets.empty()) {
       const auto state = targets.front().state();
       const Eigen::Vector3d center(state.x, state.y, state.z);
-      if (impl_->has_last_target) {
+      if (impl_->last_track_id == targets.front().track_id) {
         position_diff = (center - impl_->last_center).norm();
         yaw_diff = tools::limit_rad(state.rotation_angle - impl_->last_yaw);
       }
       impl_->last_center = center;
       impl_->last_yaw = state.rotation_angle;
-      impl_->has_last_target = true;
+      impl_->last_track_id = targets.front().track_id;
     } else {
-      impl_->has_last_target = false;
+      impl_->last_track_id = 0;
     }
     nlohmann::json msg = {
-      {"header", info_header},
+      {"header", header},
       {"position_diff", position_diff},
       {"yaw_diff", yaw_diff},
       {"position", {{"x", aim_xyza[0]}, {"y", aim_xyza[1]}, {"z", aim_xyza[2]}}},
@@ -1374,10 +1381,11 @@ void FoxgloveServer::publish_tracker_markers(const std::list<auto_aim::Target> &
 }
 
 void FoxgloveServer::publish_debug(
-  double fps, const io::Command & command, const std::list<auto_aim::Target> & targets,
-  const std::list<auto_aim::Armor> & armors, bool aim_valid, const Eigen::Vector4d & aim_xyza,
-  const Eigen::Vector3d & gimbal_ypr, const std::vector<io::SimTargetTruth> & truths,
-  const auto_aim::FirePlan * fire_plan, const auto_aim::ShotDiagnostics * shot)
+  const auto_aim::Tracker & tracker, double fps, const io::Command & command,
+  const std::list<auto_aim::Target> & targets, const std::list<auto_aim::Armor> & armors,
+  bool aim_valid, const Eigen::Vector4d & aim_xyza, const Eigen::Vector3d & gimbal_ypr,
+  const std::vector<io::SimTargetTruth> & truths, const auto_aim::FirePlan * fire_plan,
+  const auto_aim::ShotDiagnostics * shot)
 {
   if (!impl_->debug_ch || !has_clients()) return;
 
@@ -1470,27 +1478,42 @@ void FoxgloveServer::publish_debug(
   fire_status_row("发弹指令", command.shoot ? "允许" : "禁止", "本帧发送的许可，不代表已实际发射");
   dbg["armors"] = static_cast<int>(armors.size());
   dbg["targets"] = static_cast<int>(targets.size());
+  const auto & frame = tracker.frame();
+  const auto & report = frame.update;
+  const auto & model = tracker.model();
+  dbg["frame_status"] = to_string(frame.status);
+  dbg["track_id"] = tracker.track_id();
+  dbg["ekf_dt"] = frame.dt;
+  dbg["ekf_frame_updates"] = report.accepted();
+  dbg["ekf_frame_rejected"] = report.rejected();
+  dbg["observation_id"] = report.observation_id;
+  dbg["candidate_count"] = report.candidate_count;
+  dbg["ambiguous"] = report.ambiguous;
+  dbg["nis_active"] = report.nis_active;
+  dbg["nis_threshold"] = model.nis_limit();
   dbg["pixel_nis_max"] = nullptr;
   dbg["pixel_residuals"] = nlohmann::json::array();
   for (int id = 0; id < 8; ++id) {
-    dbg["pixel_residuals"].push_back(
-      {{"id", id},
-       {"upper_u", nullptr},
-       {"upper_v", nullptr},
-       {"lower_u", nullptr},
-       {"lower_v", nullptr},
-       {"nis", nullptr}});
+    const auto & bar = report.bars[id];
+    auto & entry = dbg["pixel_residuals"][id];
+    entry = {{"id", id}, {"status", to_string(bar.status)}, {"nis", bar.nis}};
+    if (!std::isfinite(bar.nis)) continue;
+    entry["upper_u"] = bar.residual[0];
+    entry["upper_v"] = bar.residual[1];
+    entry["lower_u"] = bar.residual[2];
+    entry["lower_v"] = bar.residual[3];
+    if (dbg["pixel_nis_max"].is_null() || bar.nis > dbg["pixel_nis_max"].get<double>())
+      dbg["pixel_nis_max"] = bar.nis;
   }
   dbg["ekf_status"] = nlohmann::json::array();
   const auto status_row =
     [&dbg](const std::string & name, const std::string & value, const std::string & meaning) {
       dbg["ekf_status"].push_back({{"项目", name}, {"当前", value}, {"含义", meaning}});
     };
-  std::size_t pose_index = 0;
   for (const auto & armor : armors) {
     status_row(
-      "板位姿 " + std::to_string(pose_index++), armor.pose_status,
-      armor.pose_valid ? "统一解算 RMS=" + std::to_string(armor.pose_rms_px) + " px"
+      "板位姿 " + std::to_string(armor.observation_id), armor.pose_status,
+      armor.pose_valid ? "重投影 RMS=" + std::to_string(armor.pose_rms_px) + " px"
                        : "无有效三维检测位姿");
   }
   status_row("目标", targets.empty() ? "无目标" : "存在", "存在可包含暂丢保留期");
@@ -1498,123 +1521,43 @@ void FoxgloveServer::publish_debug(
     const auto & target = targets.front();
     const auto state = target.state();
 
-    dbg["state"] = std::vector<double>{
-      state.x,
-      state.y,
-      state.z,
-      state.vx,
-      state.vy,
-      state.vz,
-      state.rotation_angle,
-      state.rotation_speed,
-      state.radius_forward,
-      state.radius_lateral,
-      state.height_lateral};
+    const auto & x = model.state();
+    dbg["state"] = std::vector<double>(x.data(), x.data() + x.size());
+    dbg["ekf_updates"] = model.updates();
+    dbg["last_id"] = model.last_id();
+    dbg["converged"] = model.converged() ? 1 : 0;
+    dbg["diverged"] = model.diverged() ? 1 : 0;
+    dbg["geometry_ready"] = model.geometry_ready();
+    status_row(
+      "灯条接受 / 拒绝",
+      std::to_string(report.accepted()) + " / " + std::to_string(report.rejected()),
+      "按整板接受或拒绝，每板含两根灯条");
+    status_row("最近观测板", std::to_string(model.last_id()), "模型板编号 0–3");
+    status_row("几何学习 0/2", model.geometry_ready()[0] ? "已确认" : "学习中", "前后板半径");
+    status_row("几何学习 1/3", model.geometry_ready()[1] ? "已确认" : "学习中", "侧板半径和高度差");
+    status_row("NIS 门控", report.nis_active ? "生效" : "未生效", "一块板的八维像素残差，同板两灯条共享 NIS");
+    status_row("关联歧义", report.ambiguous ? "有" : "无", "同一板的候选过近时放弃该配对");
 
-    const auto diag = target.diagnostics();
-    dbg["nis_valid"] = diag.nis_valid;
-    dbg["nis_count"] = diag.nis_count;
-    for (int id = 0; id < 8; ++id) {
-      const auto & pixel = diag.pixel_innovations[id];
-      if (!pixel.valid) continue;
-      auto & entry = dbg["pixel_residuals"][id];
-      entry["upper_u"] = pixel.residual[0];
-      entry["upper_v"] = pixel.residual[1];
-      entry["lower_u"] = pixel.residual[2];
-      entry["lower_v"] = pixel.residual[3];
-      entry["nis"] = pixel.nis;
-      if (dbg["pixel_nis_max"].is_null() || pixel.nis > dbg["pixel_nis_max"].get<double>())
-        dbg["pixel_nis_max"] = pixel.nis;
+    constexpr const char * names[] = {"x", "y", "z", "vx", "vy", "vz", "a", "w", "rf", "rl", "hl"};
+    for (int i = 0; i < x.size(); ++i) {
+      const double variance = model.covariance()(i, i);
+      dbg["cov"][i] = variance;
+      dbg[std::string("sigma_") + names[i]] = std::sqrt(variance);
     }
-    status_row(
-      "接受 / 拒绝",
-      std::to_string(diag.frame_update_count) + " / " + std::to_string(diag.frame_rejected_count),
-      "本帧更新计数；拒绝含门控与投影无效");
-    status_row("关联板编号", std::to_string(diag.last_observed_id), "模型板编号 0–3；非实体身份");
-    status_row(
-      "几何学习 0/2", diag.report.geometry_ready[0] ? "已确认" : "学习中",
-      "需有效更新、时间跨度、另一板组观测及半径不确定度共同满足");
-    status_row(
-      "几何学习 1/3", diag.report.geometry_ready[1] ? "已确认" : "学习中",
-      "另需高差不确定度通过；未确认的板组不用于任意预测选板");
-    status_row(
-      "连续未更新", std::to_string(diag.no_update_frames),
-      "连续没有接受更新的帧数，包含无检测与全部拒绝");
-    status_row(
-      "NIS 门控配置", diag.nis_gate_enabled ? "启用" : "关闭",
-      "启用后仍有预热期；曲线参考线不代表门控开启");
-    status_row("门控阈值", std::to_string(diag.nis_gate_threshold), "仅门控实际生效时用于拒绝观测");
-    status_row(
-      "滤波状态", diag.diverged ? "发散" : (diag.converged ? "收敛" : "未收敛"),
-      "内部判据，不代表真实误差大小");
-    const auto sigma = [](double variance) { return std::sqrt(std::max(0.0, variance)); };
 
-    // 协方差对角线（与 state 同序）及 1σ，便于 Foxglove Plot 直接选字段。
-    dbg["cov"] =
-      std::vector<double>{diag.variance[0], diag.variance[1], diag.variance[2], diag.variance[3],
-                          diag.variance[4], diag.variance[5], diag.variance[6], diag.variance[7],
-                          diag.variance[8], diag.variance[9], diag.variance[10]};
-    dbg["sigma_x"] = sigma(diag.variance[0]);
-    dbg["sigma_y"] = sigma(diag.variance[1]);
-    dbg["sigma_z"] = sigma(diag.variance[2]);
-    dbg["sigma_vx"] = sigma(diag.variance[3]);
-    dbg["sigma_vy"] = sigma(diag.variance[4]);
-    dbg["sigma_vz"] = sigma(diag.variance[5]);
-    dbg["sigma_a"] = sigma(diag.variance[6]);
-    dbg["sigma_w"] = sigma(diag.variance[7]);
-    dbg["sigma_rf"] = sigma(diag.variance[8]);
-    dbg["sigma_rl"] = sigma(diag.variance[9]);
-    dbg["sigma_hl"] = sigma(diag.variance[10]);
-
-    dbg["nis"] = diag.nis;
-    dbg["nis_mean"] = diag.nis_mean;
-    dbg["nis_threshold"] = diag.nis_threshold;
-    dbg["nis_gate_enabled"] = diag.nis_gate_enabled ? 1.0 : 0.0;
-    dbg["nis_gate_threshold"] = diag.nis_gate_threshold;
-    dbg["nis_fail_rate"] = diag.nis_fail_rate;
-    dbg["residual_norm"] = diag.residual_norm;
-    dbg["ekf_updates"] = static_cast<double>(diag.update_count);
-    dbg["ekf_frame_updates"] = static_cast<double>(diag.frame_update_count);
-    dbg["ekf_frame_rejected"] = static_cast<double>(diag.frame_rejected_count);
-    dbg["nis_rejected"] = static_cast<double>(diag.nis_rejected_count);
-    dbg["nis_consecutive_rejects"] = static_cast<double>(diag.nis_consecutive_rejects);
-    dbg["ekf_last_update_accepted"] = diag.last_update_accepted ? 1.0 : 0.0;
-    dbg["ekf_dt"] = diag.dt;
-    dbg["converged"] = diag.converged ? 1.0 : 0.0;
-    dbg["diverged"] = diag.diverged ? 1.0 : 0.0;
-    dbg["last_id"] = diag.last_observed_id;
-    dbg["anchor_err_px"] = diag.anchor_error;
-    dbg["ekf_no_update_frames"] = diag.no_update_frames;
-    dbg["uses_rmcs_ekf"] = 1.0;                     // DGE 现在只有 4 板 rmcs 像素 EKF
-    dbg["ekf_init_source"] = target.init_source();  // 1=统一约束像素位姿，0=未初始化
-
-    // rmcs-style validation: compare against simulator ground truth.
-    // Position has a fixed odom offset; align it on first lock, then report
-    // relative error. yaw / vyaw are directly comparable.
+    // 每条轨迹首次获得四板真值时对齐 odom 原点，之后只统计相对误差。
     if (!truths.empty()) {
       const Eigen::Vector2d estimate(state.x, state.y);
-
-      const io::SimTargetTruth * reference = nullptr;
-      for (const auto & truth : truths) {
-        if (!truth.is_outpost) {
-          reference = &truth;
-          break;
-        }
-      }
-      if (!reference) return;
-
-      if (!impl_->has_gt_offset) {
-        impl_->gt_offset =
-          estimate - Eigen::Vector2d(reference->position[0], reference->position[1]);
-        impl_->has_gt_offset = true;
-      }
-
       const io::SimTargetTruth * best = nullptr;
       auto best_distance = std::numeric_limits<double>::max();
 
       for (const auto & truth : truths) {
         if (truth.is_outpost) continue;
         const Eigen::Vector2d gt(truth.position[0], truth.position[1]);
+        if (impl_->gt_track_id != target.track_id) {
+          impl_->gt_offset = estimate - gt;
+          impl_->gt_track_id = target.track_id;
+        }
         const auto distance = (gt + impl_->gt_offset - estimate).squaredNorm();
         if (distance < best_distance) {
           best_distance = distance;
@@ -1631,7 +1574,7 @@ void FoxgloveServer::publish_debug(
       }
     }
   } else {
-    impl_->has_gt_offset = false;
+    impl_->gt_track_id.reset();
   }
   if (aim_valid) {
     dbg["aim_x"] = aim_xyza[0];

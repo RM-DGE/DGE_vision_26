@@ -22,69 +22,250 @@ void require(bool ok, const char * message)
 rmcs_ekf::CameraFeature camera()
 {
   rmcs_ekf::CameraFeature c;
-  c.camera_matrix = {{{1300, 0, 720}, {0, 1300, 540}, {0, 0, 1}}};
+  c.camera_matrix = {1300, 0, 720, 0, 1300, 540, 0, 0, 1};
   c.distort_coeff = {0, 0, 0, 0, 0};
-  c.orientation = Eigen::Quaterniond::Identity();
+  c.R_camera2world << 0, 0, 1, -1, 0, 0, 0, -1, 0;
   c.translation.setZero();
   return c;
 }
-std::vector<rmcs_ekf::Armor2d> observe(const rmcs_ekf::RobotModel & truth)
+std::vector<rmcs_ekf::Armor2d> observe(const rmcs_ekf::StateVector & truth)
 {
   std::vector<rmcs_ekf::Armor2d> result;
-  const auto c = camera();
-  for (const auto & plate : truth.full()) {
-    const auto ray = (c.translation - plate.translation).normalized();
-    if (-(plate.orientation * Eigen::Vector3d::UnitX()).dot(ray) < std::cos(65 * M_PI / 180))
-      continue;
-    const auto l = rmcs_ekf::project_lightbar(truth.state_vector(), false, c, 2 * plate.id);
-    const auto r = rmcs_ekf::project_lightbar(truth.state_vector(), false, c, 2 * plate.id + 1);
-    if (!l || !r) continue;
-    rmcs_ekf::Armor2d a;
-    a.tl = {float(l->value[0]), float(l->value[1])};
-    a.bl = {float(l->value[2]), float(l->value[3])};
-    a.tr = {float(r->value[0]), float(r->value[1])};
-    a.br = {float(r->value[2]), float(r->value[3])};
-    result.push_back(a);
+  const rmcs_ekf::Projector projector(camera());
+  for (const auto & plate : rmcs_ekf::armor_poses(truth)) {
+    const auto ray = plate.orientation.conjugate() * (-plate.translation);
+    if (-ray.x() <= std::cos(65 * CV_PI / 180) * ray.norm()) continue;
+    const auto l = projector.project(truth, plate, false);
+    const auto r = projector.project(truth, plate, true);
+    require(l && r, "fixture projects a complete plate");
+    result.push_back(
+      {plate.id,
+       {float(l->value[0]), float(l->value[1])},
+       {float(r->value[0]), float(r->value[1])},
+       {float(r->value[2]), float(r->value[3])},
+       {float(l->value[2]), float(l->value[3])}});
   }
   return result;
 }
+
+rmcs_ekf::StateVector car(double distance, double yaw)
+{
+  rmcs_ekf::StateVector x;
+  x << distance, 0, 0, 0, 0, 0, yaw, 0, .25, .26, .08;
+  return x;
+}
+
+void observation_geometry()
+{
+  const std::vector<cv::Point2f> corners{{2, 3}, {10, 3}, {10, 8}, {2, 8}};
+  auto_aim::Armor a(9, 1.f, {2, 3, 8, 5}, corners, {100, 50});
+  require(a.valid_corners() && a.center == cv::Point2f(106, 55.5), "ROI center in full image");
+  require(a.box.tl() == cv::Point(102, 53), "ROI box must use the same reference as its corners");
+  a.points[0].x += 2;
+  a.update_geometry();
+  require(a.center == cv::Point2f(106.5, 55.5), "refined center uses current corners");
+  a.set_center_norm({640, 360});
+  require(
+    cv::norm(a.center_norm - cv::Point2f(106.5f / 640, 55.5f / 360)) < 1e-6,
+    "normalized center uses full image size");
+  auto shuffled = std::vector<cv::Point2f>{corners[3], corners[0], corners[2], corners[1]};
+  auto_aim::sort_keypoints(shuffled);
+  require(shuffled == corners, "unordered model corners use image order");
+  std::swap(a.points[1], a.points[3]);
+  require(!a.valid_corners(), "reversed order must not be silently exchanged");
+  a.points = {{2, 3}, {10, 3}, {2, 8}, {10, 8}};
+  require(!a.valid_corners(), "self-intersection");
+  a.points = {{2, 3}, {10, 3}, {10, 8}, {2, 3}};
+  a.update_geometry();
+  require(!a.valid_corners() && std::isfinite(a.side_ratio), "zero-length bar");
+  a.points = {{2, 3}, {3, 3}, {3, 8}, {2, 8}};
+  require(a.valid_corners(), "one-pixel-wide plate");
+}
+
+void projection_jacobian()
+{
+  auto c = camera();
+  c.distort_coeff = {-.12, .08, .003, -.004, .01};
+  c.R_camera2world = Eigen::AngleAxisd(.12, Eigen::Vector3d::UnitZ()) *
+                     Eigen::AngleAxisd(-.06, Eigen::Vector3d::UnitY()) * c.R_camera2world;
+  c.translation = {.1, -.02, .14};
+  const auto x = car(3.6, -2.52);
+  constexpr double eps = 1e-6;
+  for (double horizontal : {-.12, .3}) {
+    c.distort_coeff[0] = horizontal;
+    const rmcs_ekf::Projector projector(c);
+    for (int id = 0; id < 4; ++id) {
+      for (bool right : {false, true}) {
+        const auto project = [&](const rmcs_ekf::StateVector & state) {
+          return projector.project(state, rmcs_ekf::armor_pose(state, id), right).value();
+        };
+        const auto p = project(x);
+        for (int j = 0; j < x.size(); ++j) {
+          auto plus = x, minus = x;
+          plus[j] += eps;
+          minus[j] -= eps;
+          const Eigen::Vector4d numeric = (project(plus).value - project(minus).value) / (2 * eps);
+          require(
+            (numeric - p.jacobian.col(j)).cwiseAbs().maxCoeff() < 1e-5,
+            "distorted projection Jacobian must match central differences");
+        }
+      }
+    }
+  }
+}
+
+void vertical_motion()
+{
+  rmcs_ekf::RobotModel model;
+  auto x = car(2.5, CV_PI);
+  x[2] = -.22;
+  x[8] = x[9] = .2;
+  x[10] = 0;
+  model.reset(x, camera());
+  double max_depth = 0.;
+  for (int i = 1; i <= 120; ++i) {
+    x[2] = -.22 + .04 * std::sin(5.5 * i / 30.);
+    const auto report = model.step(1. / 30, observe(x), camera());
+    require(report.complete(0), "a visible oscillating plate should update");
+    const auto future = rmcs_ekf::extrapolate(model.state(), .1);
+    max_depth =
+      std::max(max_depth, std::abs(rmcs_ekf::armor_pose(future, 0).translation.x() - 2.3));
+  }
+  require(max_depth < .1, "vertical displacement must not turn into a large range excursion");
+}
+
+void isolated_shift()
+{
+  rmcs_ekf::RobotModel model;
+  const auto x = car(2.5, CV_PI);
+  model.reset(x, camera());
+  auto obs = observe(x);
+  for (int i = 0; i < 45; ++i) model.step(1. / 30, obs, camera());
+  auto & a = obs.front();
+  for (auto p : {&a.tl, &a.tr, &a.bl, &a.br}) p->x += 40;
+  const auto report = model.step(1. / 30, obs, camera());
+  require(report.accepted() == 0, "a sudden false translation must fail the plate gate");
+  require(model.updates() == 45, "rejection does not update the filter");
+  require(model.step(1. / 30, observe(x), camera()).complete(0), "normal observation recovers");
+}
+
+void initial_information()
+{
+  rmcs_ekf::RobotModel model;
+  const auto x = car(2.5, CV_PI);
+  model.reset(x, camera());
+  const auto & P = model.covariance();
+  const double board_y_variance = P(1, 1) + x[8] * x[8] * P(6, 6) - 2 * x[8] * P(1, 6);
+  require(
+    board_y_variance < .001 && P(7, 7) > 50,
+    "first image constrains the observed plate, but not the unknown angular rate");
+}
+
+void competing_plates()
+{
+  const auto x = car(5, -3 * CV_PI / 4);
+  const auto obs = observe(x);
+  auto a = obs.at(0), b = obs.at(1);
+  a.id = 6;
+  b.id = 7;
+  for (auto p : {&a.tl, &a.bl, &a.tr, &a.br}) p->x += 1;
+  for (auto p : {&b.tl, &b.bl, &b.tr, &b.br}) p->x += 2;
+  rmcs_ekf::RobotModel model;
+  model.reset(x, camera());
+  const auto none = model.step(.01, {obs[0], obs[1], a, b}, camera());
+  require(
+    none.ambiguous && none.accepted() == 0 && none.rejected() == 0,
+    "near-tied detections must not be assigned arbitrarily");
+  const auto both = model.step(.01, {obs[1], obs[0]}, camera());
+  require(
+    !both.ambiguous && both.complete(0) && both.complete(3) &&
+      both.observation_id[0] == obs[0].id && both.observation_id[3] == obs[1].id,
+    "reordering adjacent observations must preserve their identities");
+  require(model.updates() == 1, "two adjacent plates contribute a single joint update");
+  const auto one = model.step(.01, {obs[1]}, camera());
+  require(one.complete(3) && one.accepted() == 2, "one observation can update only one plate");
+}
+
+void shared_lightbar()
+{
+  // 模拟相邻板共用一根灯条，不能重复使用。
+  const auto x = car(8, -3 * CV_PI / 4);
+  const auto obs = observe(x);
+  auto a = obs.at(0);
+  const auto & b = obs.at(1);
+  a.tl = b.tr;
+  a.bl = b.br;
+  rmcs_ekf::Config config;
+  config.nis_limit = 1e4;
+  rmcs_ekf::RobotModel model(config);
+  model.reset(x, camera());
+  const auto uncertain = model.step(.01, {a, b}, camera());
+  require(
+    uncertain.complete(3) && !uncertain.complete(0) && uncertain.accepted() == 2,
+    "a shared lightbar may contribute only one full plate at initialization");
+
+  const auto clean = model.step(.01, obs, camera());
+  require(clean.complete(0) && clean.complete(3), "both independent plates must update");
+  const auto conflict = model.step(.01, {a, b}, camera());
+  require(
+    conflict.candidate_count[0] == 0 && conflict.candidate_count[3] == 1 &&
+      conflict.observation_id[0] < 0 && conflict.observation_id[3] == b.id &&
+      conflict.complete(3) && conflict.accepted() == 2,
+    "two candidates sharing a lightbar cannot be used as separate measurements");
+}
+
+void shared_plate()
+{
+  const auto x = car(5, -3 * CV_PI / 4);
+  rmcs_ekf::RobotModel model;
+  model.reset(x, camera());
+  auto plates = observe(x);
+  require(plates.size() == 2, "fixture sees adjacent plates 0 and 3");
+  auto left = plates[1], right = plates[1];
+  for (auto p : {&left.tl, &left.tr, &left.br, &left.bl}) p->x -= 3;
+  for (auto p : {&right.tl, &right.tr, &right.br, &right.bl}) p->x += 3;
+  right.id = 4;
+  const auto result = model.step(.01, {plates[0], left, right}, camera());
+  require(
+    result.ambiguous && result.accepted() == 2 && result.observation_id[0] == 0 &&
+      result.observation_id[3] < 0,
+    "an ambiguous second plate must not suppress the shared pair");
+}
+
+void visibility_limit()
+{
+  const rmcs_ekf::Projector projector(camera());
+  const auto x = car(2.5, CV_PI);
+  require(projector.front_facing(rmcs_ekf::armor_pose(x, 0)), "front plate must be visible");
+  require(!projector.front_facing(rmcs_ekf::armor_pose(x, 2)), "opposite plate must be hidden");
+}
+
 void late_geometry()
 {
   rmcs_ekf::Config cfg;
   cfg.noise_observation = 100;
-  rmcs_ekf::RobotModel model(cfg), truth(cfg);
-  rmcs_ekf::State s;
-  s.x = 2.5;
-  s.radius_forward = .25;
-  s.radius_lateral = .26;
-  s.height_lateral = .08;
-  s.rotation_angle = M_PI;
-  truth.initialize_synthetic(s);
-  const auto plate = truth.full()[0];
-  const auto obs = observe(truth);
-  require(
-    model.initialize_from_pose(camera(), plate.translation, plate.orientation, false, &obs[0]),
-    "pose initialization");
-  for (int i = 0; i < 60; ++i) {
-    model.predict(.01);
-    model.correct(observe(truth), {}, camera());
-  }
+  rmcs_ekf::RobotModel model(cfg);
+  auto truth = car(2.5, CV_PI);
+  auto initial = car(2.45, CV_PI);
+  initial[8] = initial[9] = .2;
+  initial[10] = 0;
+  model.reset(initial, camera());
+  for (int i = 0; i < 60; ++i) model.step(.01, observe(truth), camera());
+  require(!model.geometry_ready()[1], "one visible plate cannot determine the other height");
   std::set<int> learned;
   for (int i = 0; i < 300; ++i) {
-    s.rotation_angle += .05;
-    s.rotation_speed = 5;
-    truth.initialize_synthetic(s);
-    model.predict(.01);
-    const auto report = model.correct(observe(truth), {}, camera());
+    truth[6] += .05;
+    truth[7] = 5;
+    const auto report = model.step(.01, observe(truth), camera());
     for (int p = 0; p < 4; ++p)
-      if (report.matched_observation_by_plate[p] >= 0) learned.insert(p);
+      if (report.observation_id[p] >= 0) learned.insert(p);
     require(model.covariance().allFinite(), "finite covariance");
-    Eigen::LLT<rmcs_ekf::RobotModel::Covariance> factor(model.covariance());
+    Eigen::LLT<rmcs_ekf::Covariance> factor(model.covariance());
     require(factor.info() == Eigen::Success, "positive covariance");
   }
   require(learned.size() == 4, "late second group must associate");
   require(
-    std::abs(std::abs(model.state().height_lateral) - .08) < .02,
+    std::abs(std::abs(model.state()[10]) - .08) < .02,
     "late group height must learn with NIS enabled");
   require(
     model.geometry_ready()[0] && model.geometry_ready()[1],
@@ -253,13 +434,12 @@ std::string tracker_config(
   yaml["max_temp_lost_count"] = missing;
   if (nis_case) {
     yaml["ekf"]["noise_observation"] = 1.;
-    yaml["ekf"]["association_miss_penalty"] = 1e6;
-    yaml["ekf"]["association_clutter_penalty"] = 1e6;
   }
-  const auto dir = std::filesystem::path("logs/tracker_cases");
+  const auto dir = std::filesystem::path("Testing/Temporary");
   std::filesystem::create_directories(dir);
-  const auto path =
-    dir / (std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".yaml");
+  const auto path = dir / ("tracker-" + std::filesystem::path(base).stem().string() + "-" +
+                           std::to_string(confirmations) + "-" + std::to_string(missing) +
+                           (nis_case ? "-nis.yaml" : ".yaml"));
   std::ofstream file(path);
   file.exceptions(std::ios::badbit | std::ios::failbit);
   file << yaml;
@@ -267,17 +447,12 @@ std::string tracker_config(
 }
 auto_aim::Armor tracker_armor(const auto_aim::Solver & solver, const std::string & config)
 {
-  rmcs_ekf::RobotModel truth;
-  rmcs_ekf::State state;
-  state.x = 2.5;
-  state.rotation_angle = M_PI - .2;
-  state.radius_forward = .25;
-  state.radius_lateral = .26;
-  state.height_lateral = .08;
-  truth.initialize_synthetic(state);
+  const auto x = car(2.5, CV_PI - .2);
   const auto c = solver.camera_feature();
-  const auto left = rmcs_ekf::project_lightbar(truth.state_vector(), false, c, 0);
-  const auto right = rmcs_ekf::project_lightbar(truth.state_vector(), false, c, 1);
+  const rmcs_ekf::Projector projector(c);
+  const auto plate = rmcs_ekf::armor_pose(x, 0);
+  const auto left = projector.project(x, plate, false);
+  const auto right = projector.project(x, plate, true);
   require(left.has_value() && right.has_value(), "lifecycle fixture projects");
   auto_aim::Armor armor(
     9, 1.f, cv::Rect{},
@@ -328,11 +503,89 @@ struct TrackerCase
     return shifted;
   }
 };
+void observation_indices(const std::string & config)
+{
+  TrackerCase f(config, 1, 2);
+  auto friend_armor = f.armor;
+  friend_armor.color = f.armor.color == auto_aim::red ? auto_aim::blue : auto_aim::red;
+  auto off_center = f.unmatched();
+  off_center.center_norm = {.9f, .9f};
+  f.armor.center_norm = {.5f, .5f};
+  f.step({friend_armor, off_center, f.armor});
+  require(
+    f.tracker.frame().status == auto_aim::FrameStatus::initialized &&
+      f.tracker.frame().update.observation_id[0] == 2,
+    "initial plate zero must identify its source before filtering and sorting");
+  f.step({off_center, friend_armor, f.armor});
+  const auto & update = f.tracker.frame().update;
+  require(
+    update.complete(0) && update.observation_id[0] == 2, "match keeps original detector index");
+}
+
+void camera_calibration(const std::string & config)
+{
+  auto_aim::Solver solver(config);
+  const Eigen::Quaterniond q(Eigen::AngleAxisd(.05, Eigen::Vector3d::UnitY()));
+  solver.set_R_gimbal2world(q);
+  const auto c = solver.camera_feature();
+  auto x = car(3., CV_PI - .25);
+  const auto pose = rmcs_ekf::armor_pose(x, 0);
+  const auto corners =
+    solver.reproject_armor(pose.translation, x[6] + CV_PI, auto_aim::small, auto_aim::three);
+  const rmcs_ekf::Projector projector(c);
+  const auto left = projector.project(x, pose, false).value();
+  const auto right = projector.project(x, pose, true).value();
+  const auto z = rmcs_ekf::Armor2d{0, corners[0], corners[1], corners[2], corners[3]}.pixels();
+  require(
+    (z.head<4>() - left.value).norm() < .001 && (z.tail<4>() - right.value).norm() < .001,
+    "small plate projection agrees with OpenCV for the installed calibration");
+  auto_aim::Armor a(0, 3, 1.f, {}, corners);
+  const auto initial = solver.solve(a);
+  require(
+    initial && a.pose_valid && a.pose_rms_px < .001 &&
+      (rmcs_ekf::armor_pose(*initial, 0).translation - pose.translation).norm() < .001,
+    "constrained pose initializes small plate zero");
+  a.type = auto_aim::big;
+  require(!solver.solve(a) && !a.four_plate(), "only a small plate may start a four-plate track");
+}
+
+void tracking_pixels(const std::string & config)
+{
+  TrackerCase f(config, 1, 3);
+  f.step({f.armor});
+  std::list<auto_aim::Armor> observations{f.armor};
+  f.time += std::chrono::milliseconds(10);
+  const auto targets = f.tracker.track(observations, f.time);
+  require(!targets.empty(), "valid tracking measurement");
+  require(observations.front().pose_status == "not_solved", "tracking must not invoke PnP");
+  const auto x = f.tracker.model().state();
+  const auto P = f.tracker.model().covariance();
+  f.solver.prepare_display(observations);
+  require(observations.front().pose_valid, "requested display must have a pose");
+  const auto previous = targets.front().at(-.01);
+  require(
+    previous.time() < targets.front().time() && targets.front().time() == f.time &&
+      x == f.tracker.model().state() && P == f.tracker.model().covariance(),
+    "display and extrapolation must preserve the filter and the snapshot");
+}
+
+void ignored_frame(const std::string & config)
+{
+  TrackerCase f(config, 1, 0);
+  f.warm();
+  const auto ignored = f.step({}, 0);
+  require(
+    ignored.empty() && f.tracker.frame().status == auto_aim::FrameStatus::ignored &&
+      f.tracker.frame().update.accepted() == 0,
+    "an ignored timestamp cannot report the previous frame's two accepted bars");
+  require(f.step({}).empty(), "the next real empty frame consumes the zero allowance");
+}
+
 void target_lifecycle(const std::string & config, int missing, int ms, bool omni)
 {
   TrackerCase f(config, 5, missing, omni);
   f.warm();
-  const auto first_id = f.tracker.runtime_stats().track_id;
+  const auto first_id = f.tracker.track_id();
   for (int i = 0; i < missing; ++i)
     require(!f.step({}, ms).empty(), "must retain through the configured missing-frame allowance");
   require(f.tracker.state() == "temp_lost", "missing observations enter temp_lost");
@@ -341,52 +594,52 @@ void target_lifecycle(const std::string & config, int missing, int ms, bool omni
     "configured missing frames must expire the Target");
   const auto targets = f.step({f.armor});
   require(
-    !targets.empty() && f.tracker.runtime_stats().track_id == first_id + 1,
+    !targets.empty() && f.tracker.track_id() == first_id + 1,
     "reacquisition must create a new Target");
-  require(
-    f.tracker.runtime_stats().reinitializations == 1, "reacquisition counts one reinitialization");
+  require(f.tracker.frame().status == auto_aim::FrameStatus::initialized, "fresh initialization");
   const auto & next = targets.front();
   require(
-    next.diagnostics().update_count == 0 && !next.geometry_ready(0) && !next.geometry_ready(1),
+    f.tracker.model().updates() == 0 && !next.geometry_ready(0) && !next.geometry_ready(1),
     "new Target starts fresh update and geometry confirmation");
   require(
     next.state().rotation_speed == 0 && next.state().vx == 0,
-    "new Target must use the existing initialization rather than an old fitted state");
+    "reacquisition must reset the fitted geometry");
 }
 void confirmation_and_partial_updates(const std::string & config)
 {
   TrackerCase f(config, 5, 15);
   f.step({f.armor});
   f.step({f.armor});
-  const auto id = f.tracker.runtime_stats().track_id;
+  const auto first_id = f.tracker.track_id();
   f.step({});
-  require(f.tracker.state() == "detecting", "interrupted confirmation stays unconfirmed");
+  require(f.tracker.state() == "lost", "interrupted confirmation ends the provisional track");
   for (int i = 0; i < 4; ++i) {
     f.step({f.armor});
     require(
       f.tracker.state() == "detecting", "confirmation requires consecutive successful frames");
   }
   f.step({f.armor});
+  const auto id = f.tracker.track_id();
   require(
-    f.tracker.state() == "tracking" && f.tracker.runtime_stats().track_id == id,
-    "fifth confirmation keeps original Target");
+    f.tracker.state() == "tracking" && id == first_id + 1,
+    "five consecutive observations confirm a new track");
   f.warm();
   for (int i = 0; i < 70; ++i) {
     const auto targets = f.step({f.armor, f.unmatched()});
     require(!targets.empty(), "unmatched extra detection must not discard a valid track");
-    const auto & r = targets.front().update_report();
+    const auto & r = f.tracker.frame().update;
     require(
-      r.legal_armor_count == 2 && r.associated_armor_count == 1 && r.accepted_lightbar_count > 0,
+      r.candidate_count[0] == 1 && r.observation_id[0] == 0 && r.accepted() > 0,
       "fixture contains a genuine partial association with an accepted update");
     require(
-      f.tracker.state() == "tracking" && f.tracker.runtime_stats().track_id == id,
+      f.tracker.state() == "tracking" && f.tracker.track_id() == id,
       "partial association must not demote or recreate the accepted target");
   }
   for (int cycle = 0; cycle < 2; ++cycle) {
     for (int i = 0; i < 15; ++i) require(!f.step({}).empty(), "short loss keeps the Target");
     f.step({f.armor});
     require(
-      f.tracker.state() == "tracking" && f.tracker.runtime_stats().track_id == id,
+      f.tracker.state() == "tracking" && f.tracker.track_id() == id,
       "accepted update resets missing count");
   }
 }
@@ -397,73 +650,70 @@ void rejected_observations_and_timestamps(const std::string & config)
   for (int i = 0; i < 3; ++i) {
     const auto targets = f.step({f.unmatched()});
     require(
-      !targets.empty() && targets.front().update_report().legal_armor_count == 1 &&
-        targets.front().diagnostics().frame_update_count == 0,
+      !targets.empty() && f.tracker.frame().status == auto_aim::FrameStatus::processed &&
+        f.tracker.frame().update.accepted() == 0,
       "detected but unmatched is a failed update");
   }
   require(f.step({f.unmatched()}).empty(), "detections without accepted updates must expire too");
   f.warm();
-  const auto id = f.tracker.runtime_stats().track_id;
-  const auto before = f.step({f.armor}).front().diagnostics().update_count;
+  const auto id = f.tracker.track_id();
+  f.step({f.armor});
+  const auto before = f.tracker.model().updates();
   require(
-    f.step({}, 0).front().diagnostics().update_count == before && f.tracker.state() == "tracking",
+    f.step({}, 0).empty() && f.tracker.model().updates() == before &&
+      f.tracker.state() == "tracking",
     "duplicate timestamp must not consume a missing frame");
   require(
-    f.step({}, -1).front().diagnostics().update_count == before && f.tracker.state() == "tracking",
+    f.step({}, -1).empty() && f.tracker.model().updates() == before &&
+      f.tracker.state() == "tracking",
     "backwards timestamp must not consume a missing frame");
   require(
     f.step({}, 200).empty() && f.tracker.state() == "lost",
     "frame gap exits even without consuming the frame allowance");
   require(
-    !f.step({f.armor}).empty() && f.tracker.runtime_stats().track_id == id + 1,
+    !f.step({f.armor}).empty() && f.tracker.track_id() == id + 1,
     "frame-gap reacquisition creates a fresh Target");
 }
 void nis_rejection_and_divergence(const std::string & config)
 {
   TrackerCase partial(config, 5, 3, false, true);
   partial.warm();
-  const auto id = partial.tracker.runtime_stats().track_id;
   auto one_bad_edge = partial.armor;
   one_bad_edge.points[1].x += 20;
   one_bad_edge.points[2].x += 20;
-  for (int i = 0; i < 70; ++i) {
-    const auto targets = partial.step({one_bad_edge});
-    require(!targets.empty(), "one accepted endpoint pair must keep the target");
-    const auto & r = targets.front().update_report();
-    require(
-      r.accepted_lightbar_count == 1 && !r.estimated_quality &&
-        std::find(
-          r.reject_reasons.begin(), r.reject_reasons.end(), rmcs_ekf::RejectReason::NisGate) !=
-          r.reject_reasons.end(),
-      "fixture accepts one endpoint pair and rejects the other by NIS");
-    require(
-      partial.tracker.state() == "tracking" && partial.tracker.runtime_stats().track_id == id,
-      "partial update is not subject to a second quality timeout");
-  }
+  one_bad_edge.update_geometry();
+  partial.step({one_bad_edge});
+  const auto & edge = partial.tracker.frame().update;
+  require(
+    edge.accepted() == 0 && edge.rejected() == 2 && partial.tracker.state() == "temp_lost",
+    "a rejected edge must not leave a partial plate update");
+  require(
+    !partial.step({partial.armor}).empty() && partial.tracker.state() == "tracking",
+    "one genuine full plate restores tracking");
   TrackerCase f(config, 5, 3, false, true);
   f.warm();
-  auto shifted = f.armor;
-  for (auto & p : shifted.points) p.x += 20;
-  shifted.center.x += 20;
-  for (int i = 0; i < 3; ++i) {
-    const auto targets = f.step({shifted});
-    require(!targets.empty(), "NIS rejection retains the short-lived prediction");
-    const auto & r = targets.front().update_report();
+  // 上下端点反向偏移，整板拒绝。
+  auto skewed = f.armor;
+  for (int i = 0; i < 4; ++i) skewed.points[i].x += i < 2 ? 10 : -10;
+  skewed.update_geometry();
+  require(skewed.valid_corners(), "skewed plate must reach association");
+  for (int i = 0; i < 4; ++i) {
+    const auto targets = f.step({skewed});
+    const auto & r = f.tracker.frame().update;
     require(
-      r.accepted_lightbar_count == 0 &&
-        std::find(
-          r.reject_reasons.begin(), r.reject_reasons.end(), rmcs_ekf::RejectReason::NisGate) !=
-          r.reject_reasons.end(),
-      "fixture reaches NIS rejection after association");
+      r.nis_active && r.observation_id[0] == 0 && r.accepted() == 0 && r.rejected() == 2 &&
+        r.bars[0].status == rmcs_ekf::LightbarStatus::nis &&
+        r.bars[1].status == rmcs_ekf::LightbarStatus::nis,
+      "both bars must report the same plate rejection");
+    require(targets.empty() == (i == 3), "exactly three rejected frames retain the prediction");
   }
-  require(f.step({shifted}).empty(), "persistent NIS rejection must expire the Target");
   TrackerCase d(config, 5, 1000);
   d.warm();
   auto targets = d.step({d.armor});
-  const double limit = YAML::LoadFile(d.config)["ekf"]["diverge_cov"].as<double>(150.);
+  const double limit = YAML::LoadFile(d.config)["ekf"]["diverge_cov"].as<double>();
   for (int i = 0; i < 1000; ++i) {
-    const auto p = targets.front().future_covariance(.01);
-    targets = d.step({});
+    targets = d.step({}, 33);
+    const auto & p = d.tracker.model().covariance();
     if (targets.empty()) {
       require(
         p(0, 0) > limit || p(1, 1) > limit,
@@ -484,11 +734,9 @@ void confirmation_boundaries_and_switching(const std::string & config)
 
   TrackerCase detecting(config, 5, 2);
   detecting.step({detecting.armor});
-  for (int i = 0; i < 2; ++i)
-    require(
-      !detecting.step({}).empty() && detecting.tracker.state() == "detecting",
-      "unconfirmed target retains only its configured allowance");
-  require(detecting.step({}).empty(), "unconfirmed target must expire too");
+  require(
+    detecting.step({}).empty() && detecting.tracker.state() == "lost",
+    "a tentative track never consumes the confirmed track's loss allowance");
 
   TrackerCase main(config, 3, 4, true);
   main.armor.priority = auto_aim::ArmorPriority::third;
@@ -496,10 +744,10 @@ void confirmation_boundaries_and_switching(const std::string & config)
   auto higher = main.armor;
   higher.name = auto_aim::ArmorName::one;
   higher.priority = auto_aim::ArmorPriority::first;
-  const auto id = main.tracker.runtime_stats().track_id;
+  const auto id = main.tracker.track_id();
   main.step({higher});
   require(
-    main.tracker.runtime_stats().track_id == id + 1 && main.tracker.state() == "detecting",
+    main.tracker.track_id() == id + 1 && main.tracker.state() == "detecting",
     "main-camera priority switch starts confirmation for a new Target");
   main.step({higher});
   require(
@@ -507,33 +755,42 @@ void confirmation_boundaries_and_switching(const std::string & config)
   main.step({higher});
   require(main.tracker.state() == "tracking", "third frame confirms priority switch");
 
-  // Precise synthetic corners (R=1) let this single static plate satisfy the
-  // unchanged convergence gate required by the actual omni-switching branch.
+  // R = 1 px² 时，静止单板也能达到全向切换的收敛条件。
   TrackerCase omni(config, 3, 4, true, true);
   omni.armor.priority = auto_aim::ArmorPriority::third;
   omni.warm();
   omni.warm();
-  require(
-    omni.step({omni.armor}).front().converge(),
-    "omni fixture meets the existing convergence prerequisite");
+  omni.step({omni.armor});
+  require(omni.tracker.model().converged(), "omni switching needs a converged track");
   higher = omni.armor;
   higher.name = auto_aim::ArmorName::one;
   higher.priority = auto_aim::ArmorPriority::first;
   const std::vector<omniperception::DetectionResult> queue{{{higher}, omni.time, 0., 0.}};
   omni.step({}, 10, queue);
-  require(omni.tracker.state() == "switching", "actual omni detection enters switching");
+  require(
+    omni.tracker.state() == "switching", "higher-priority side camera detection enters switching");
   for (int i = 1; i < 200; ++i)
     require(
       !omni.step({}).empty() && omni.tracker.state() == "switching",
-      "omni turning retains its separate existing 200-frame allowance");
+      "omni switching has a 200-frame allowance");
   require(omni.step({}).empty(), "omni turn timeout must still exit");
   omni.warm();
   omni.warm();
-  const auto omni_id = omni.tracker.runtime_stats().track_id;
+  const auto omni_id = omni.tracker.track_id();
   omni.step({}, 10, queue);
-  omni.step({higher});
+  auto neighbor = higher;
+  neighbor.name = auto_aim::four;
+  omni.step({neighbor});
   require(
-    omni.tracker.state() == "detecting" && omni.tracker.runtime_stats().track_id == omni_id + 1,
+    omni.tracker.state() == "switching" && omni.tracker.track_id() == omni_id,
+    "equal priority alone cannot identify the camera handoff");
+  const auto acquired = omni.step({neighbor, higher});
+  require(
+    !acquired.empty() && acquired.front().name == higher.name &&
+      omni.tracker.frame().update.observation_id[0] == 1,
+    "the handoff follows the selected name and size in the main image");
+  require(
+    omni.tracker.state() == "detecting" && omni.tracker.track_id() == omni_id + 1,
     "omni acquisition creates and confirms a new Target");
   omni.step({higher});
   require(omni.tracker.state() == "detecting", "omni acquisition needs consecutive confirmation");
@@ -553,10 +810,22 @@ int main(int argc, char ** argv)
       std::cerr << "FAIL " << name << ": " << e.what() << '\n';
     }
   };
-  run("late geometry", late_geometry);
-  run("aim switching", [&] { aim_switching(argc > 1 ? argv[1] : "configs/daedalus.yaml"); });
-  if (argc > 2) run("aim switching with unequal delays", [&] { aim_switching(argv[2]); });
   const std::string config = argc > 1 ? argv[1] : "configs/daedalus.yaml";
+  run("vertical motion", vertical_motion);
+  run("isolated shift", isolated_shift);
+  run("initial information", initial_information);
+  run("late geometry", late_geometry);
+  run("aim switching", [&] { aim_switching(config); });
+  run("observation geometry", observation_geometry);
+  run("distorted projection derivatives", projection_jacobian);
+  run("camera calibration", [&] { camera_calibration(config); });
+  run("competing plates", competing_plates);
+  run("observation indices", [&] { observation_indices(config); });
+  run("shared plate", shared_plate);
+  run("shared lightbar", shared_lightbar);
+  run("visibility limit", visibility_limit);
+  run("pixel-only tracking", [&] { tracking_pixels(config); });
+  run("ignored frame", [&] { ignored_frame(config); });
   run("shooter pitch window", [&] { shooter_pitch_window(config); });
   run("shooter geometry", [&] { shooter_geometry(config); });
   run("shooter attitude time", [&] { shooter_attitude_time(config); });

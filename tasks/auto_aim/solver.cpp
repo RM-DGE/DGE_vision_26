@@ -2,46 +2,43 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include <cmath>
 #include <vector>
 
-#include "tools/logger.hpp"
+#include "rmcs_ekf/projection.hpp"
 #include "tools/math_tools.hpp"
 
 namespace auto_aim
 {
-constexpr double LIGHTBAR_LENGTH = 56e-3;     // m
-constexpr double BIG_ARMOR_WIDTH = 230e-3;    // m
-constexpr double SMALL_ARMOR_WIDTH = 135e-3;  // m
+constexpr double kLargeArmorWidth = 0.230;  // 仅供通用重投影显示
+using rmcs_ekf::kLightbarHeight;
+using rmcs_ekf::kSmallArmorWidth;
 
 const std::vector<cv::Point3f> BIG_ARMOR_POINTS{
-  {0, BIG_ARMOR_WIDTH / 2, LIGHTBAR_LENGTH / 2},
-  {0, -BIG_ARMOR_WIDTH / 2, LIGHTBAR_LENGTH / 2},
-  {0, -BIG_ARMOR_WIDTH / 2, -LIGHTBAR_LENGTH / 2},
-  {0, BIG_ARMOR_WIDTH / 2, -LIGHTBAR_LENGTH / 2}};
+  {0, kLargeArmorWidth / 2, kLightbarHeight / 2},
+  {0, -kLargeArmorWidth / 2, kLightbarHeight / 2},
+  {0, -kLargeArmorWidth / 2, -kLightbarHeight / 2},
+  {0, kLargeArmorWidth / 2, -kLightbarHeight / 2}};
 const std::vector<cv::Point3f> SMALL_ARMOR_POINTS{
-  {0, SMALL_ARMOR_WIDTH / 2, LIGHTBAR_LENGTH / 2},
-  {0, -SMALL_ARMOR_WIDTH / 2, LIGHTBAR_LENGTH / 2},
-  {0, -SMALL_ARMOR_WIDTH / 2, -LIGHTBAR_LENGTH / 2},
-  {0, SMALL_ARMOR_WIDTH / 2, -LIGHTBAR_LENGTH / 2}};
+  {0, kSmallArmorWidth / 2, kLightbarHeight / 2},
+  {0, -kSmallArmorWidth / 2, kLightbarHeight / 2},
+  {0, -kSmallArmorWidth / 2, -kLightbarHeight / 2},
+  {0, kSmallArmorWidth / 2, -kLightbarHeight / 2}};
 
 Solver::Solver(const std::string & config_path) : R_gimbal2world_(Eigen::Matrix3d::Identity())
 {
   auto yaml = YAML::LoadFile(config_path);
-  ekf_config_ = rmcs_ekf::load_config(yaml["ekf"]);
+  if (yaml["ekf"]) ekf_config_ = rmcs_ekf::load_config(yaml["ekf"]);
 
-  auto R_gimbal2imubody_data = yaml["R_gimbal2imubody"].as<std::vector<double>>();
-  auto R_camera2gimbal_data = yaml["R_camera2gimbal"].as<std::vector<double>>();
-  auto t_camera2gimbal_data = yaml["t_camera2gimbal"].as<std::vector<double>>();
-  R_gimbal2imubody_ = Eigen::Matrix<double, 3, 3, Eigen::RowMajor>(R_gimbal2imubody_data.data());
-  R_camera2gimbal_ = Eigen::Matrix<double, 3, 3, Eigen::RowMajor>(R_camera2gimbal_data.data());
-  t_camera2gimbal_ = Eigen::Matrix<double, 3, 1>(t_camera2gimbal_data.data());
-
-  auto camera_matrix_data = yaml["camera_matrix"].as<std::vector<double>>();
-  auto distort_coeffs_data = yaml["distort_coeffs"].as<std::vector<double>>();
-  Eigen::Matrix<double, 3, 3, Eigen::RowMajor> camera_matrix(camera_matrix_data.data());
-  Eigen::Matrix<double, 1, 5> distort_coeffs(distort_coeffs_data.data());
-  cv::eigen2cv(camera_matrix, camera_matrix_);
-  cv::eigen2cv(distort_coeffs, distort_coeffs_);
+  using Rotation = Eigen::Matrix<double, 3, 3, Eigen::RowMajor>;
+  R_gimbal2imubody_ = Rotation(yaml["R_gimbal2imubody"].as<std::array<double, 9>>().data());
+  R_camera2gimbal_ = Rotation(yaml["R_camera2gimbal"].as<std::array<double, 9>>().data());
+  t_camera2gimbal_ = Eigen::Vector3d(yaml["t_camera2gimbal"].as<std::array<double, 3>>().data());
+  camera_.camera_matrix = cv::Matx33d(yaml["camera_matrix"].as<std::array<double, 9>>().data());
+  camera_.distort_coeff =
+    cv::Vec<double, 5>(yaml["distort_coeffs"].as<std::array<double, 5>>().data());
+  camera_.R_camera2world = R_camera2gimbal_;
+  camera_.translation = t_camera2gimbal_;
 }
 
 Eigen::Matrix3d Solver::R_gimbal2world() const { return R_gimbal2world_; }
@@ -49,6 +46,8 @@ Eigen::Matrix3d Solver::R_gimbal2world() const { return R_gimbal2world_; }
 void Solver::set_R_gimbal2world(const Eigen::Quaterniond & q)
 {
   R_gimbal2world_ = R_gimbal2world(q);
+  camera_.R_camera2world = R_gimbal2world_ * R_camera2gimbal_;
+  camera_.translation = R_gimbal2world_ * t_camera2gimbal_;
 }
 
 Eigen::Matrix3d Solver::R_gimbal2world(const Eigen::Quaterniond & q) const
@@ -57,208 +56,171 @@ Eigen::Matrix3d Solver::R_gimbal2world(const Eigen::Quaterniond & q) const
   return R_gimbal2imubody_.transpose() * R_imubody2imuabs * R_gimbal2imubody_;
 }
 
-auto Solver::camera_feature() const -> rmcs_ekf::CameraFeature
+std::optional<rmcs_ekf::StateVector> Solver::solve(Armor & armor) const
 {
-  rmcs_ekf::CameraFeature feature;
+  using X = rmcs_ekf::StateVector;
+  using Residual = rmcs_ekf::Measurement;
+  using Jacobian = Eigen::Matrix<double, 8, 4>;
+  armor.pose_valid = false;
+  armor.pose_rms_px = std::numeric_limits<double>::quiet_NaN();
+  armor.pose_status = "invalid_corners";
+  if (!armor.four_plate() || !armor.valid_corners()) return std::nullopt;
 
-  for (int row = 0; row < 3; ++row) {
-    for (int col = 0; col < 3; ++col) {
-      feature.camera_matrix[row][col] = camera_matrix_.at<double>(row, col);
+  const auto & p = armor.points;
+  const float w = .5 * kSmallArmorWidth;
+  const float h = .5 * kLightbarHeight;
+  const std::vector<cv::Point3f> shape{{-w, -h, 0}, {-w, h, 0}, {w, h, 0}, {w, -h, 0}};
+  const std::vector<cv::Point2f> image{p[0], p[3], p[2], p[1]};
+  std::vector<cv::Vec3d> rotations, translations;
+  armor.pose_status = "no_valid_pose";
+  if (!cv::solvePnPGeneric(
+        shape, image, camera_.camera_matrix, camera_.distort_coeff, rotations, translations, false,
+        cv::SOLVEPNP_IPPE))
+    return std::nullopt;
+
+  const rmcs_ekf::Projector projector(camera_);
+  const Residual z = rmcs_ekf::Armor2d{armor.observation_id, p[0], p[1], p[2], p[3]}.pixels();
+  const auto evaluate = [&](const X & x, Residual & r, Jacobian & H) {
+    const auto plate = rmcs_ekf::armor_pose(x, 0);
+    for (int i = 0; i < 2; ++i) {
+      const auto bar = projector.project(x, plate, i == 1);
+      if (!bar) return false;
+      r.segment<4>(4 * i) = bar->value - z.segment<4>(4 * i);
+      H.block<4, 3>(4 * i, 0) = bar->jacobian.leftCols<3>();
+      H.block<4, 1>(4 * i, 3) = bar->jacobian.col(6);
     }
-  }
-  for (int col = 0; col < 5; ++col) {
-    feature.distort_coeff[col] = distort_coeffs_.at<double>(0, col);
-  }
-
-  // rmcs' CameraFeature expects the ROS camera frame (x forward, y left, z up),
-  // while R_camera2gimbal_ maps the OpenCV camera frame (x right, y down,
-  // z forward) to the gimbal. Convert the optical axes to ROS axes first.
-  static const Eigen::Matrix3d kOpencvToRos{
-    {+0, +0, +1},
-    {-1, +0, +0},
-    {+0, -1, +0},
+    return true;
   };
 
-  const Eigen::Matrix3d r_world_camera_opencv = R_gimbal2world_ * R_camera2gimbal_;
-  feature.orientation =
-    Eigen::Quaterniond{r_world_camera_opencv * kOpencvToRos.transpose()}.normalized();
-  feature.translation = R_gimbal2world_ * t_camera2gimbal_;
-  return feature;
+  struct Candidate
+  {
+    X x;
+    double cost;
+  };
+  std::vector<Candidate> candidates;
+  for (std::size_t i = 0; i < rotations.size(); ++i) {
+    cv::Mat rotation;
+    cv::Rodrigues(rotations[i], rotation);
+    Eigen::Matrix3d R;
+    cv::cv2eigen(rotation, R);
+    const Eigen::Vector3d t(translations[i].val);
+    if (!t.allFinite() || t.z() <= .1) continue;
+    Eigen::Vector3d inward = camera_.R_camera2world * R.col(2);
+    inward.z() = 0;
+    if (inward.squaredNorm() < 1e-12) continue;
+    inward.normalize();
+    X x = X::Zero();
+    x[8] = x[9] = rmcs_ekf::kInitialRadius;
+    x.head<3>() = camera_.R_camera2world * t + camera_.translation + x[8] * inward;
+    x[6] = std::atan2(-inward.y(), -inward.x());
+
+    Residual r;
+    Jacobian H;
+    if (!evaluate(x, r, H)) continue;
+    double cost = r.squaredNorm();
+    // 固定装甲板倾角和初始半径，只拟合车心与相位。
+    for (int iteration = 0; iteration < 20; ++iteration) {
+      const Eigen::Matrix4d normal = H.transpose() * H;
+      const Eigen::Vector4d scale = normal.diagonal().cwiseMax(1e-9).cwiseSqrt().cwiseInverse();
+      Eigen::Matrix4d system = scale.asDiagonal() * normal * scale.asDiagonal();
+      system.diagonal().array() += 1e-6;
+      const Eigen::Vector4d step =
+        -(scale.asDiagonal() * system.ldlt().solve(scale.asDiagonal() * H.transpose() * r));
+      if (!step.allFinite() || step.norm() < 1e-9) break;
+      bool accepted = false;
+      for (int line = 0; line < 8; ++line) {
+        const Eigen::Vector4d delta = std::ldexp(1.0, -line) * step;
+        X next = x;
+        next.head<3>() += delta.head<3>();
+        next[6] = std::remainder(next[6] + delta[3], 2 * CV_PI);
+        Residual nr;
+        Jacobian nh;
+        if (evaluate(next, nr, nh) && nr.squaredNorm() < cost) {
+          x = next;
+          r = nr;
+          H = nh;
+          cost = r.squaredNorm();
+          accepted = true;
+          break;
+        }
+      }
+      if (!accepted) break;
+    }
+
+    if (
+      projector.front_facing(rmcs_ekf::armor_pose(x, 0)) &&
+      std::sqrt(cost / 4) <= ekf_config_.init_max_rms_px)
+      candidates.push_back({x, cost});
+  }
+
+  if (candidates.empty()) return std::nullopt;
+  std::sort(candidates.begin(), candidates.end(), [](const auto & a, const auto & b) {
+    return a.cost < b.cost;
+  });
+  const auto & best = candidates.front();
+  const auto pose = rmcs_ekf::armor_pose(best.x, 0);
+  if (candidates.size() > 1) {
+    const auto other = rmcs_ekf::armor_pose(candidates[1].x, 0);
+    const bool distinct = (pose.translation - other.translation).norm() >= .02 ||
+                          pose.orientation.angularDistance(other.orientation) >= 2 * CV_PI / 180;
+    if (distinct && candidates[1].cost - best.cost < 2 * ekf_config_.noise_observation) {
+      armor.pose_status = "ambiguous_pose";
+      return std::nullopt;
+    }
+  }
+
+  const Eigen::Matrix3d rotation = pose.orientation.toRotationMatrix();
+  armor.xyz_in_world = pose.translation;
+  armor.ypr_in_world = tools::eulers(rotation, 2, 1, 0);
+  armor.pose_rms_px = std::sqrt(best.cost / 4);
+  armor.pose_valid = true;
+  armor.pose_status = "valid";
+  return best.x;
 }
 
-//solvePnP（获得姿态）
-bool Solver::solve(Armor & armor) const
+void Solver::prepare_display(std::list<Armor> & armors) const
 {
-  armor.pose_valid = false;
-  armor.pose_status = "invalid_corners";
-  armor.pose_rms_px = std::numeric_limits<double>::quiet_NaN();
-  if (armor.points.size() != 4) return false;
-  if (
-    armor.name == ArmorName::outpost || armor.name == ArmorName::base ||
-    (armor.type == ArmorType::big &&
-     (armor.name == ArmorName::three || armor.name == ArmorName::four ||
-      armor.name == ArmorName::five))) {
-    armor.pose_status = "unsupported_four_plate_model";
-    return false;
-  }
-  rmcs_ekf::RobustPnp pnp;
-  pnp.camera = camera_feature();
-  pnp.armor.large = armor.type == ArmorType::big;
-  pnp.armor.tl = armor.points[0];
-  pnp.armor.tr = armor.points[1];
-  pnp.armor.br = armor.points[2];
-  pnp.armor.bl = armor.points[3];
-  pnp.noise_observation = ekf_config_.noise_observation;
-  pnp.max_rms_px = ekf_config_.init_max_rms_px;
-  rmcs_ekf::Armor3d result;
-  if (!pnp.solve(result, &armor.pose_status, &armor.pose_rms_px)) return false;
-  const Eigen::Matrix3d world_rotation = result.orientation.toRotationMatrix();
-  const Eigen::Vector3d gimbal_position = R_gimbal2world_.transpose() * result.translation;
-  const Eigen::Vector3d world_ypr = tools::eulers(world_rotation, 2, 1, 0);
-  const Eigen::Vector3d gimbal_ypr =
-    tools::eulers(R_gimbal2world_.transpose() * world_rotation, 2, 1, 0);
-  armor.xyz_in_world = result.translation;
-  armor.xyz_in_gimbal = gimbal_position;
-  armor.ypr_in_world = world_ypr;
-  armor.ypr_in_gimbal = gimbal_ypr;
-  armor.ypd_in_world = tools::xyz2ypd(result.translation);
-  armor.yaw_raw = world_ypr[0];
-  armor.pose_valid = true;
-  return true;
+  for (auto & armor : armors)
+    if (armor.pose_status == "not_solved") solve(armor);
 }
 
 std::vector<cv::Point2f> Solver::reproject_armor(
   const Eigen::Vector3d & xyz_in_world, double yaw, ArmorType type, ArmorName name) const
 {
-  auto sin_yaw = std::sin(yaw);
-  auto cos_yaw = std::cos(yaw);
+  const double pitch = name == outpost ? -rmcs_ekf::kPitch : rmcs_ekf::kPitch;
+  const Eigen::Matrix3d R_armor2world = (Eigen::AngleAxisd(yaw, Eigen::Vector3d::UnitZ()) *
+                                         Eigen::AngleAxisd(pitch, Eigen::Vector3d::UnitY()))
+                                          .toRotationMatrix();
+  const Eigen::Matrix3d R_armor2camera = camera_.R_camera2world.transpose() * R_armor2world;
+  const Eigen::Vector3d t_armor2camera =
+    camera_.R_camera2world.transpose() * (xyz_in_world - camera_.translation);
 
-  auto pitch = (name == ArmorName::outpost) ? -15.0 * CV_PI / 180.0 : 15.0 * CV_PI / 180.0;
-  auto sin_pitch = std::sin(pitch);
-  auto cos_pitch = std::cos(pitch);
-
-  // clang-format off
-  const Eigen::Matrix3d R_armor2world {
-    {cos_yaw * cos_pitch, -sin_yaw, cos_yaw * sin_pitch},
-    {sin_yaw * cos_pitch,  cos_yaw, sin_yaw * sin_pitch},
-    {         -sin_pitch,        0,           cos_pitch}
-  };
-  // clang-format on
-
-  // get R_armor2camera t_armor2camera
-  const Eigen::Vector3d & t_armor2world = xyz_in_world;
-  Eigen::Matrix3d R_armor2camera =
-    R_camera2gimbal_.transpose() * R_gimbal2world_.transpose() * R_armor2world;
-  Eigen::Vector3d t_armor2camera =
-    R_camera2gimbal_.transpose() * (R_gimbal2world_.transpose() * t_armor2world - t_camera2gimbal_);
-
-  // get rvec tvec
   cv::Vec3d rvec;
   cv::Mat R_armor2camera_cv;
   cv::eigen2cv(R_armor2camera, R_armor2camera_cv);
   cv::Rodrigues(R_armor2camera_cv, rvec);
   cv::Vec3d tvec(t_armor2camera[0], t_armor2camera[1], t_armor2camera[2]);
 
-  // reproject
   std::vector<cv::Point2f> image_points;
   const auto & object_points = (type == ArmorType::big) ? BIG_ARMOR_POINTS : SMALL_ARMOR_POINTS;
-  cv::projectPoints(object_points, rvec, tvec, camera_matrix_, distort_coeffs_, image_points);
+  cv::projectPoints(
+    object_points, rvec, tvec, camera_.camera_matrix, camera_.distort_coeff, image_points);
   return image_points;
 }
 
-double Solver::oupost_reprojection_error(Armor armor, const double & pitch)
+std::vector<cv::Point2f> Solver::world2pixel(const std::vector<cv::Point3f> & world_points) const
 {
-  // solve
-  const auto & object_points =
-    (armor.type == ArmorType::big) ? BIG_ARMOR_POINTS : SMALL_ARMOR_POINTS;
-
-  cv::Vec3d rvec, tvec;
-  cv::solvePnP(
-    object_points, armor.points, camera_matrix_, distort_coeffs_, rvec, tvec, false,
-    cv::SOLVEPNP_IPPE);
-
-  Eigen::Vector3d xyz_in_camera;
-  cv::cv2eigen(tvec, xyz_in_camera);
-  armor.xyz_in_gimbal = R_camera2gimbal_ * xyz_in_camera + t_camera2gimbal_;
-  armor.xyz_in_world = R_gimbal2world_ * armor.xyz_in_gimbal;
-
-  cv::Mat rmat;
-  cv::Rodrigues(rvec, rmat);
-  Eigen::Matrix3d R_armor2camera;
-  cv::cv2eigen(rmat, R_armor2camera);
-  Eigen::Matrix3d R_armor2gimbal = R_camera2gimbal_ * R_armor2camera;
-  Eigen::Matrix3d R_armor2world = R_gimbal2world_ * R_armor2gimbal;
-  armor.ypr_in_gimbal = tools::eulers(R_armor2gimbal, 2, 1, 0);
-  armor.ypr_in_world = tools::eulers(R_armor2world, 2, 1, 0);
-
-  armor.ypd_in_world = tools::xyz2ypd(armor.xyz_in_world);
-
-  auto yaw = armor.ypr_in_world[0];
-  auto xyz_in_world = armor.xyz_in_world;
-
-  auto sin_yaw = std::sin(yaw);
-  auto cos_yaw = std::cos(yaw);
-
-  auto sin_pitch = std::sin(pitch);
-  auto cos_pitch = std::cos(pitch);
-
-  // clang-format off
-  const Eigen::Matrix3d _R_armor2world {
-    {cos_yaw * cos_pitch, -sin_yaw, cos_yaw * sin_pitch},
-    {sin_yaw * cos_pitch,  cos_yaw, sin_yaw * sin_pitch},
-    {         -sin_pitch,        0,           cos_pitch}
-  };
-  // clang-format on
-
-  // get R_armor2camera t_armor2camera
-  const Eigen::Vector3d & t_armor2world = xyz_in_world;
-  Eigen::Matrix3d _R_armor2camera =
-    R_camera2gimbal_.transpose() * R_gimbal2world_.transpose() * _R_armor2world;
-  Eigen::Vector3d t_armor2camera =
-    R_camera2gimbal_.transpose() * (R_gimbal2world_.transpose() * t_armor2world - t_camera2gimbal_);
-
-  // get rvec tvec
-  cv::Vec3d _rvec;
-  cv::Mat R_armor2camera_cv;
-  cv::eigen2cv(_R_armor2camera, R_armor2camera_cv);
-  cv::Rodrigues(R_armor2camera_cv, _rvec);
-  cv::Vec3d _tvec(t_armor2camera[0], t_armor2camera[1], t_armor2camera[2]);
-
-  // reproject
-  std::vector<cv::Point2f> image_points;
-  cv::projectPoints(object_points, _rvec, _tvec, camera_matrix_, distort_coeffs_, image_points);
-
-  auto error = 0.0;
-  for (int i = 0; i < 4; i++) error += cv::norm(armor.points[i] - image_points[i]);
-  return error;
-}
-
-// 世界坐标到像素坐标的转换
-std::vector<cv::Point2f> Solver::world2pixel(const std::vector<cv::Point3f> & worldPoints)
-{
-  Eigen::Matrix3d R_world2camera = R_camera2gimbal_.transpose() * R_gimbal2world_.transpose();
-  Eigen::Vector3d t_world2camera = -R_camera2gimbal_.transpose() * t_camera2gimbal_;
-
-  cv::Mat rvec;
-  cv::Mat tvec;
-  cv::eigen2cv(R_world2camera, rvec);
-  cv::eigen2cv(t_world2camera, tvec);
-
-  std::vector<cv::Point3f> valid_world_points;
-  for (const auto & world_point : worldPoints) {
-    Eigen::Vector3d world_point_eigen(world_point.x, world_point.y, world_point.z);
-    Eigen::Vector3d camera_point = R_world2camera * world_point_eigen + t_world2camera;
-
-    if (camera_point.z() > 0) {
-      valid_world_points.push_back(world_point);
-    }
+  std::vector<cv::Point3f> points;
+  for (const auto & p : world_points) {
+    const Eigen::Vector3d q =
+      camera_.R_camera2world.transpose() * (Eigen::Vector3d(p.x, p.y, p.z) - camera_.translation);
+    if (q.z() > 0) points.emplace_back(q.x(), q.y(), q.z());
   }
-  // 如果没有有效点，返回空vector
-  if (valid_world_points.empty()) {
-    return std::vector<cv::Point2f>();
-  }
-  std::vector<cv::Point2f> pixelPoints;
-  cv::projectPoints(valid_world_points, rvec, tvec, camera_matrix_, distort_coeffs_, pixelPoints);
-  return pixelPoints;
+  if (points.empty()) return {};
+  std::vector<cv::Point2f> pixels;
+  cv::projectPoints(
+    points, cv::Vec3d::all(0), cv::Vec3d::all(0), camera_.camera_matrix, camera_.distort_coeff,
+    pixels);
+  return pixels;
 }
 }  // namespace auto_aim

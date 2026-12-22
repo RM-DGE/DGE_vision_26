@@ -15,10 +15,10 @@ namespace auto_aim
 Shooter::Shooter(const std::string & config_path)
 {
   const auto yaml = YAML::LoadFile(config_path);
-  width_m_ = yaml["shoot_width_m"].as<double>(0.12);
-  height_m_ = yaml["shoot_height_m"].as<double>(0.08);
-  distance_cap_m_ = yaml["shoot_distance_cap_m"].as<double>(5.0);
-  max_imu_age_ms_ = yaml["shoot_max_imu_age_ms"].as<double>(20.0);
+  width_m_ = yaml["shoot_width_m"].as<double>();
+  height_m_ = yaml["shoot_height_m"].as<double>();
+  distance_cap_m_ = yaml["shoot_distance_cap_m"].as<double>();
+  max_imu_age_ms_ = yaml["shoot_max_imu_age_ms"].as<double>();
   auto_fire_ = yaml["auto_fire"].as<bool>();
   for (double value : {width_m_, height_m_, distance_cap_m_, max_imu_age_ms_})
     if (!std::isfinite(value) || value <= 0.0)
@@ -52,20 +52,6 @@ bool Shooter::shoot(
 {
   diagnostics_ = {};
   return evaluate(command, plan, gimbal_pos);
-}
-
-bool Shooter::shoot(
-  const io::Command & command, const Aimer & aimer, const std::list<Target> & targets,
-  const tools::time_sync::ImuQuery & attitude, const Solver & solver)
-{
-  return shoot(command, targets.empty() ? FirePlan{} : aimer.fire_plan(), attitude, solver);
-}
-
-bool Shooter::shoot(
-  const io::Command & command, const Aimer & aimer, const std::list<Target> & targets,
-  const Eigen::Vector3d & gimbal_pos)
-{
-  return shoot(command, targets.empty() ? FirePlan{} : aimer.fire_plan(), gimbal_pos);
 }
 
 bool Shooter::evaluate(

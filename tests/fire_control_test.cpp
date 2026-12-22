@@ -64,6 +64,14 @@ void lock_and_dwell()
   require(
     narrow.select(base, now + std::chrono::milliseconds(50)).mode == FireMode::track,
     "boundary can capture after dwell");
+
+  auto_aim::FireControl reacquired(config);
+  reacquired.select(base.at(.78), now);
+  auto next = base;
+  next.track_id = base.track_id + 1;
+  require(
+    reacquired.select(next, now + std::chrono::milliseconds(10)).mode == FireMode::track,
+    "a new track with the same armor name must start without the previous mode dwell");
 }
 void center_hysteresis()
 {
@@ -115,6 +123,19 @@ void virtual_shooting(const std::string & config)
     plan.candidates.front().pitch = 0.0;
   }
 }
+void missing_speed(const std::string & config)
+{
+  auto_aim::Aimer aimer(config);
+  const auto target = auto_aim::Target::synthetic(3, 0, .25, .08);
+  const auto valid = aimer.aim({target}, target.time(), 24.5, false);
+  require(valid.control && aimer.fire_plan().valid, "fixture creates a valid plan");
+  const auto idle = aimer.aim({target}, target.time(), 0, false);
+  require(
+    !idle.control && !idle.shoot && !aimer.fire_plan().valid &&
+      aimer.fire_plan().candidates.empty() && !aimer.debug_aim_point.valid,
+    "missing speed clears the control plan and candidates");
+}
+
 void integrated_plan(const std::string & config)
 {
   auto_aim::Aimer aimer(config);
@@ -181,6 +202,7 @@ int main(int argc, char ** argv)
   run("plate lock and mode dwell", lock_and_dwell);
   run("center hysteresis and zero window", center_hysteresis);
   run("virtual-point firing gates", [&] { virtual_shooting(config); });
+  run("missing speed", [&] { missing_speed(config); });
   run("integrated plan and candidate timing", [&] { integrated_plan(config); });
   return failures ? 1 : 0;
 }

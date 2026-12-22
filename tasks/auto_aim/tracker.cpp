@@ -2,335 +2,148 @@
 
 #include <yaml-cpp/yaml.h>
 
-#include <cmath>
+#include <algorithm>
 #include <stdexcept>
-#include <tuple>
 
-#include "tools/ekf_record.hpp"
-#include "tools/logger.hpp"
 #include "tools/math_tools.hpp"
 
 namespace auto_aim
 {
-
-namespace
-{
-
-/// DGE now only tracks 4-armor robots with the rmcs pixel EKF.
-/// 2/3-armor targets (balance / outpost / base) are no longer supported.
-auto is_supported_target(const Armor & armor) -> bool
-{
-  if (
-    armor.name < ArmorName::one || armor.name >= ArmorName::not_armor ||
-    (armor.type != ArmorType::small && armor.type != ArmorType::big) || armor.color < Color::red ||
-    armor.color > Color::purple)
-    return false;
-  if (armor.name == ArmorName::outpost || armor.name == ArmorName::base) return false;
-
-  const auto is_balance = armor.type == ArmorType::big &&
-                          (armor.name == ArmorName::three || armor.name == ArmorName::four ||
-                           armor.name == ArmorName::five);
-  return !is_balance;
-}
-
-bool valid_corners(const Armor & armor)
-{
-  if (armor.points.size() != 4) return false;
-  for (const auto & p : armor.points)
-    if (!std::isfinite(p.x) || !std::isfinite(p.y)) return false;
-  double sign = 0;
-  for (int i = 0; i < 4; ++i) {
-    const auto d = armor.points[(i + 1) % 4] - armor.points[i];
-    const auto e = armor.points[(i + 2) % 4] - armor.points[(i + 1) % 4];
-    const double cross = double(d.x) * e.y - double(d.y) * e.x;
-    if (cv::norm(d) < 1 || std::abs(cross) < 1e-3) return false;
-    if (i == 0)
-      sign = cross;
-    else if (cross * sign <= 0)
-      return false;
-  }
-  return sign > 0 && armor.points[0].y < armor.points[3].y && armor.points[1].y < armor.points[2].y;
-}
-
-}  // namespace
-
 Tracker::Tracker(const std::string & config_path, Solver & solver)
-: solver_{solver},
-  detect_count_(0),
-  temp_lost_count_(0),
-  state_{"lost"},
-  last_timestamp_(std::chrono::steady_clock::now()),
-  omni_target_priority_{ArmorPriority::fifth}
+: solver_(solver), model_(solver.ekf_config())
 {
-  auto yaml = YAML::LoadFile(config_path);
-  enemy_color_ = (yaml["enemy_color"].as<std::string>() == "red") ? Color::red : Color::blue;
+  const auto yaml = YAML::LoadFile(config_path);
+  enemy_color_ = yaml["enemy_color"].as<std::string>() == "red" ? red : blue;
   min_detect_count_ = yaml["min_detect_count"].as<int>();
   max_temp_lost_count_ = yaml["max_temp_lost_count"].as<int>();
   if (min_detect_count_ < 1 || max_temp_lost_count_ < 0)
-    throw std::invalid_argument("min_detect_count must be >= 1 and max_temp_lost_count >= 0");
-  max_frame_gap_s_ = yaml["max_frame_gap_s"].as<double>(0.1);
-  if (!std::isfinite(max_frame_gap_s_) || max_frame_gap_s_ <= 0)
-    throw std::invalid_argument("max_frame_gap_s must be finite and positive");
-  ekf_config_ = rmcs_ekf::load_config(yaml["ekf"]);
-  recorder_ = std::make_shared<tools::EkfRecorder>(config_path);
+    throw std::invalid_argument("invalid tracker timing");
 }
 
-bool Tracker::accept_timestamp(std::chrono::steady_clock::time_point t)
+bool Tracker::prepare(std::list<Armor> & armors, Time t)
 {
-  if (timestamp_initialized_) {
-    const double dt = tools::delta_time(t, last_timestamp_);
-    if (!std::isfinite(dt) || dt <= 0) return false;
-    if (dt > max_frame_gap_s_) {
-      state_ = "lost";
-      detect_count_ = temp_lost_count_ = 0;
-    }
+  frame_ = {};
+  frame_.timestamp = t;
+  if (last_timestamp_ && t <= *last_timestamp_) {
+    frame_.status = FrameStatus::ignored;
+    return false;
   }
-  timestamp_initialized_ = true;
+  if (last_timestamp_ && t - *last_timestamp_ > std::chrono::milliseconds(100)) state_ = "lost";
   last_timestamp_ = t;
+
+  int id = 0;
+  for (auto & armor : armors) armor.observation_id = id++;
+  armors.remove_if([&](const Armor & a) {
+    return a.color != enemy_color_ || !a.four_plate() || !a.valid_corners();
+  });
+
+  // 先按目标优先级，再按归一化画面中心距离排序
+  armors.sort([](const Armor & a, const Armor & b) {
+    if (a.priority != b.priority) return a.priority < b.priority;
+    const cv::Point2f center(.5f, .5f);
+    return cv::norm(a.center_norm - center) < cv::norm(b.center_norm - center);
+  });
   return true;
 }
 
-std::string Tracker::state() const { return state_; }
-
-std::list<Target> Tracker::track(
-  std::list<Armor> & armors, std::chrono::steady_clock::time_point t, bool use_enemy_color)
+std::list<Target> Tracker::targets() const
 {
-  tools::EkfFrameLog log(
-    *recorder_, armors, t, solver_.camera_feature(),
-    [this]() -> const Target * { return state_ == "lost" ? nullptr : &target_; },
-    [this] { return state_; }, use_enemy_color);
-  if (!accept_timestamp(t))
-    return state_ == "lost" ? std::list<Target>{} : std::list<Target>{target_};
-  // 按配置筛选敌方颜色，只保留受支持的 4 板目标。
-  armors.remove_if([&](const auto_aim::Armor & a) {
-    return (use_enemy_color && a.color != enemy_color_) || !is_supported_target(a) ||
-           !valid_corners(a);
-  });
-
-  // 优先选择靠近图像中心的装甲板
-  armors.sort([](const Armor & a, const Armor & b) {
-    cv::Point2f img_center(1440 / 2, 1080 / 2);  // TODO
-    auto distance_1 = cv::norm(a.center - img_center);
-    auto distance_2 = cv::norm(b.center - img_center);
-    return distance_1 < distance_2;
-  });
-
-  // 按优先级排序，优先级最高在首位(优先级越高数字越小，1的优先级最高)
-  armors.sort(
-    [](const auto_aim::Armor & a, const auto_aim::Armor & b) { return a.priority < b.priority; });
-
-  bool found;
-  if (state_ == "lost") {
-    found = set_target(armors, t);
-  }
-
-  else {
-    found = update_target(armors, t);
-  }
-
-  state_machine(found);
-
   if (state_ == "lost") return {};
+  return {target_};
+}
 
-  std::list<Target> targets = {target_};
-  return targets;
+std::list<Target> Tracker::track(std::list<Armor> & armors, Time t)
+{
+  if (!prepare(armors, t)) return {};
+  if (state_ == "lost") {
+    if (!armors.empty()) set_target(armors.front(), t);
+  } else {
+    update_target(armors, t);
+  }
+  return targets();
 }
 
 std::tuple<omniperception::DetectionResult, std::list<Target>> Tracker::track(
-  const std::vector<omniperception::DetectionResult> & detection_queue, std::list<Armor> & armors,
-  std::chrono::steady_clock::time_point t, bool use_enemy_color)
+  const std::vector<omniperception::DetectionResult> & queue, std::list<Armor> & armors, Time t)
 {
-  omniperception::DetectionResult switch_target{std::list<Armor>(), t, 0, 0};
-  omniperception::DetectionResult temp_target{std::list<Armor>(), t, 0, 0};
-  if (!detection_queue.empty() && !detection_queue.front().armors.empty()) {
-    temp_target = detection_queue.front();
-  }
+  omniperception::DetectionResult request{{}, t, 0, 0};
+  if (!prepare(armors, t)) return {request, std::list<Target>{}};
 
-  tools::EkfFrameLog log(
-    *recorder_, armors, t, solver_.camera_feature(),
-    [this]() -> const Target * { return state_ == "lost" ? nullptr : &target_; },
-    [this] { return state_; }, use_enemy_color);
-  log.omni(detection_queue);
-  if (!accept_timestamp(t))
-    return {switch_target, state_ == "lost" ? std::list<Target>{} : std::list<Target>{target_}};
+  const auto * omni = queue.empty() || queue.front().armors.empty() ? nullptr : &queue.front();
+  const bool switchable = omni && omni->armors.front().priority < target_.priority;
 
-  // 全向感知结果同样只保留 4 板目标，避免切到不支持的前哨站/平衡/基地
-  armors.remove_if([&](const auto_aim::Armor & a) {
-    return !is_supported_target(a) || !valid_corners(a) ||
-           (use_enemy_color && a.color != enemy_color_);
-  });
-  temp_target.armors.remove_if([&](const auto_aim::Armor & a) {
-    return !is_supported_target(a) || !valid_corners(a) ||
-           (use_enemy_color && a.color != enemy_color_);
-  });
-
-  // 优先选择靠近图像中心的装甲板
-  armors.sort([](const Armor & a, const Armor & b) {
-    cv::Point2f img_center(1440 / 2, 1080 / 2);  // TODO
-    auto distance_1 = cv::norm(a.center - img_center);
-    auto distance_2 = cv::norm(b.center - img_center);
-    return distance_1 < distance_2;
-  });
-
-  // 按优先级排序，优先级最高在首位(优先级越高数字越小，1的优先级最高)
-  armors.sort([](const Armor & a, const Armor & b) { return a.priority < b.priority; });
-
-  bool found;
-  if (state_ == "lost") {
-    found = set_target(armors, t);
-  }
-
-  // 此时主相机画面中出现了优先级更高的装甲板，切换目标
-  else if (state_ == "tracking" && !armors.empty() && armors.front().priority < target_.priority) {
-    found = set_target(armors, t);
-    tools::logger()->debug("auto_aim switch target to {}", ARMOR_NAMES[armors.front().name]);
-  }
-
-  // 此时全向感知相机画面中出现了优先级更高的装甲板，切换目标
-  else if (
-    state_ == "tracking" && !temp_target.armors.empty() &&
-    temp_target.armors.front().priority < target_.priority && target_.converge()) {
+  if (
+    state_ == "lost" ||
+    (state_ == "tracking" && !armors.empty() && armors.front().priority < target_.priority)) {
+    if (!armors.empty() && !set_target(armors.front(), t)) state_ = "lost";
+  } else if (state_ == "tracking" && switchable && model_.converged()) {
+    request = *omni;
+    omni_name_ = request.armors.front().name;
+    omni_type_ = request.armors.front().type;
     state_ = "switching";
-    temp_lost_count_ = 0;
-    switch_target = omniperception::DetectionResult{
-      temp_target.armors, t, temp_target.delta_yaw, temp_target.delta_pitch};
-    omni_target_priority_ = temp_target.armors.front().priority;
-    found = false;
-    tools::logger()->debug("omniperception find higher priority target");
+    frame_.status = FrameStatus::switching;
+    temp_lost_count_ = 1;
+  } else if (state_ == "switching") {
+    frame_.status = FrameStatus::switching;
+    // 同一优先级可以对应不同车号，只接收侧相机选中的目标。
+    const auto found = std::find_if(armors.begin(), armors.end(), [&](const Armor & armor) {
+      return armor.name == omni_name_ && armor.type == omni_type_;
+    });
+    const bool acquired = found != armors.end() && set_target(*found, t);
+    if (!acquired && ++temp_lost_count_ > 200) state_ = "lost";
+  } else {
+    update_target(armors, t);
+  }
+  return {request, targets()};
+}
+
+bool Tracker::set_target(Armor & armor, Time t)
+{
+  const auto initial = solver_.solve(armor);
+  if (!initial) return false;
+  model_.reset(*initial, solver_.camera_feature());
+  target_ = Target(armor, model_, t, target_.track_id + 1);
+  frame_.status = FrameStatus::initialized;
+  frame_.update.observation_id[0] = armor.observation_id;
+  detect_count_ = 1;
+  temp_lost_count_ = 0;
+  state_ = detect_count_ >= min_detect_count_ ? "tracking" : "detecting";
+  return true;
+}
+
+void Tracker::update_target(const std::list<Armor> & armors, Time t)
+{
+  std::vector<rmcs_ekf::Armor2d> observations;
+  observations.reserve(armors.size());
+  for (const auto & armor : armors) {
+    if (armor.name != target_.name || armor.type != target_.armor_type) continue;
+    const auto & p = armor.points;
+    observations.push_back({armor.observation_id, p[0], p[1], p[2], p[3]});
   }
 
-  else if (state_ == "switching") {
-    found =
-      !armors.empty() && armors.front().priority == omni_target_priority_ && set_target(armors, t);
-  }
-
-  else {
-    found = update_target(armors, t);
-  }
-
-  // 更新状态机
-  state_machine(found);
-
-  if (state_ == "lost") return {switch_target, {}};  // 返回switch_target和空的targets
-
-  std::list<Target> targets = {target_};
-  return {switch_target, targets};
+  frame_.status = FrameStatus::processed;
+  frame_.dt = tools::delta_time(t, target_.time());
+  frame_.update = model_.step(frame_.dt, observations, solver_.camera_feature());
+  target_.update(model_, t);
+  state_machine(frame_.update.accepted() > 0);
 }
 
 void Tracker::state_machine(bool found)
 {
-  // 模型发散立即退出，不等待暂丢帧数耗尽。
-  if ((found || state_ != "lost") && target_.diverged()) {
-    tools::logger()->debug(
-      "[Tracker] Target diverged! name={}", ARMOR_NAMES.at(static_cast<size_t>(target_.name)));
+  if (model_.diverged()) {
     state_ = "lost";
-    detect_count_ = temp_lost_count_ = 0;
     return;
   }
-
-  if (state_ == "lost") {
-    if (!found) return;
-    // 通过验收的初始化计为第 1 个确认帧。
-    detect_count_ = 1;
-    temp_lost_count_ = 0;
-    state_ = detect_count_ >= min_detect_count_ ? "tracking" : "detecting";
+  if (!found) {
+    detect_count_ = 0;
+    if (state_ == "detecting" || ++temp_lost_count_ > max_temp_lost_count_)
+      state_ = "lost";
+    else if (state_ == "tracking")
+      state_ = "temp_lost";
+    return;
   }
-
-  else if (state_ == "detecting") {
-    if (found) {
-      temp_lost_count_ = 0;
-      ++detect_count_;
-      if (detect_count_ >= min_detect_count_) state_ = "tracking";
-    } else {
-      // 确认中断后重新计数，在暂丢额度内保留同一 Target。
-      detect_count_ = 0;
-      if (++temp_lost_count_ > max_temp_lost_count_) state_ = "lost";
-    }
-  }
-
-  else if (state_ == "tracking") {
-    temp_lost_count_ = found ? 0 : 1;
-    if (!found) state_ = temp_lost_count_ > max_temp_lost_count_ ? "lost" : "temp_lost";
-  }
-
-  else if (state_ == "switching") {
-    // set_target() 成功后已转入 lost 分支，重新开始确认。
-    if (++temp_lost_count_ > 200) state_ = "lost";
-  }
-
-  else if (state_ == "temp_lost") {
-    if (found) {
-      temp_lost_count_ = 0;
-      state_ = "tracking";
-    } else {
-      temp_lost_count_++;
-      if (temp_lost_count_ > max_temp_lost_count_) state_ = "lost";
-    }
-  }
+  temp_lost_count_ = 0;
+  if (state_ == "temp_lost" || (state_ == "detecting" && ++detect_count_ >= min_detect_count_))
+    state_ = "tracking";
 }
-
-bool Tracker::set_target(std::list<Armor> & armors, std::chrono::steady_clock::time_point t)
-{
-  if (armors.empty()) return false;
-
-  auto & armor = armors.front();
-  if (!is_supported_target(armor) || !valid_corners(armor)) return false;
-
-  if (!solver_.solve(armor)) return false;
-
-  Target next(armor, t, ekf_config_, solver_.camera_feature());
-  if (!next.checkinit()) {
-    tools::logger()->warn(
-      "[Tracker] failed to initialize 4-armor EKF for {}", ARMOR_NAMES[armor.name]);
-    return false;
-  }
-  if (target_.checkinit()) ++reinit_count_;
-  target_ = std::move(next);
-  ++track_id_;
-  // 重新捕获和优先级切换都从新目标的连续确认开始。
-  state_ = "lost";
-  detect_count_ = temp_lost_count_ = 0;
-
-  return true;
-}
-
-bool Tracker::update_target(std::list<Armor> & armors, std::chrono::steady_clock::time_point t)
-{
-  target_.predict(t);
-
-  int found_count = 0;
-  for (const auto & armor : armors) {
-    if (
-      armor.name != target_.name || armor.type != target_.armor_type ||
-      armor.color != target_.color())
-      continue;
-    found_count++;
-  }
-
-  if (found_count == 0) {
-    // 无检测时清理本帧诊断，不计为拒绝观测；Tracker 仍累计无更新帧数。
-    target_.update({}, solver_.camera_feature());
-    return false;
-  }
-
-  std::list<Armor> matched_armors;
-  for (auto & armor : armors) {
-    if (
-      armor.name != target_.name || armor.type != target_.armor_type ||
-      armor.color != target_.color())
-      continue;
-
-    // 像素 EKF 只使用角点。跳过逐板解算可减少耗时，
-    // 但 Foxglove 的检测方块将没有世界系位姿；默认仍执行解算。
-    if (!ekf_config_.skip_tracking_pnp)
-      (void)solver_.solve(armor);
-    else
-      armor.pose_valid = false;
-    matched_armors.push_back(armor);
-  }
-
-  target_.update(matched_armors, solver_.camera_feature());
-  return target_.diagnostics().frame_update_count > 0;
-}
-
 }  // namespace auto_aim

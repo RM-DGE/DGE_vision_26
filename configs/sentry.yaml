@@ -73,57 +73,34 @@ min_armor_ratio: 1
 max_armor_ratio: 5
 max_side_ratio: 1.5
 max_rectangular_error: 25 # degree
-min_confidence: 0.8
-
-#####-----cboard参数-----#####
-quaternion_canid: 0x01
-bullet_speed_canid: 0x110
-send_canid: 0xff
-can_interface: "can0"
 
 #####-----tracker参数-----#####
 min_detect_count: 5 # 连续成功帧数（有效初始化计第 1 帧），中断则重新计数
 max_temp_lost_count: 25 # 连续无有效更新最多保留 25 帧，第 26 帧 LOST
 
-#####-----4板 rmcs 像素 EKF-----#####
-# 真机检测角点噪声通常比仿真小；先用 rmcs 默认 40 px^2，再按 NIS/残差调。
+#####-----四板灯条像素 EKF-----#####
 ekf:
-  init_max_rms_px: 8.0  # 统一初值的四角点 RMS 上限，需用采集数据复核
-  noise_observation: 40.0
-  # V0.60 单一路线：CWNA 连续白噪声加速度
-  # cwna: Q_pp=q*dt^3/3, Q_pv=q*dt^2/2, Q_vv=q*dt
-  # q_accel_xy / q_accel_z: (m/s²)²·s；q_alpha: (rad/s²)²·s
-  q_accel_xy: 1.0
-  q_accel_z: 1e-4
-  q_alpha: 10.0
-  initial_cov_position: 0.04
-  initial_cov_z: 0.01
-  initial_cov_velocity: 4.0
-  initial_cov_vz: 0.01
-  initial_cov_angle: 0.1
-  initial_cov_rotation_speed: 4.0
-  initial_cov_radius: 0.001
-  initial_cov_height: 0.001
-  anchor_max_corner_error: 40.0
-  anchor_max_relative_error: 0.5
-  converge_max_cov_xy: 0.04
-  converge_max_cov_v: 1.0
-  converge_max_cov_w: 1.0
-  converge_max_no_update_frames: 5
-  rotation_speed_limit: 25.132741228718345
-  # v0.61：按板组确认几何；初始几何 P 按允许范围设置下限。
-  association_early_updates: 5
-  association_early_max_corner_error: 120.0
+  init_max_rms_px: 8.0
+  noise_observation: 40.0 # 单坐标像素方差
+  # 首板位置、速度、外向相位、角速度、两组半径、高度差的方差
+  initial_variance: [0.04, 0.04, 0.01, 0.04, 0.04, 0.0001, 0.1, 144, 0.0009, 0.0009, 0.0009]
+  # 帧间匀加速度扰动的方差，平移和转动分别采用 m²/s⁴ 和 rad²/s⁴
+  q_accel_xy: 30.0
+  q_accel_z: 6.0
+  q_alpha: 3600.0
+
+  # 四角整板关联
+  association_gap_px: 2.0
+  nis_limit: 8.0
+
+  # 两组几何确认
+  geometry_frames: 5
   geometry_confirm_s: 0.04
   geometry_radius_std: 0.02
   geometry_height_std: 0.01
-  # 监控用：chi-square(4) 95%
-  nis_threshold: 9.488
-  nis_window: 100
-  # 门控用：chi-square(4) 99%，只拒绝明显离群的新息；前 10 帧不门控
-  nis_gate_enabled: true
-  nis_gate_threshold: 13.277
-  nis_gate_warmup_updates: 10
+  max_speed: 5
+  max_vertical_speed: 1
+  diverge_cov: 150
 
 #####-----aimer参数-----#####
 yaw_offset: -0.8 # degree -2.5
@@ -160,8 +137,6 @@ shoot_max_imu_age_ms: 20.0 # 最新 IMU 接收年龄上限，ms；超时禁发�
 mode: 1
 
 #####-----工业相机标定参数-----#####
-R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]
-
 # 重投影误差: 0.2884px
 camera_matrix: [2244.1813680839482, 0, 761.73000277995345, 0, 2238.7971914956015, 627.65647659996728, 0, 0, 1]
 distort_coeffs: [-0.11778666120465334, 0.10509413428255092, 0.0036826019237248763, 0.0032478807137049088, 0]
@@ -179,6 +154,7 @@ R_camera2gimbal: [-0.0094560173553146117, -0.016508730851043422, 0.9998190063913
 t_camera2gimbal: [0.11076664743169042, 0.024253252308502036, -0.0012670086271705549]
 
 #####-----cboard串口参数-----#####
+cboard_name: "cboard"
 serial_device: "/dev/ttyACM0"
 serial_baudrate: 115200
 

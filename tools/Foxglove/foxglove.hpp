@@ -14,6 +14,7 @@
 
 namespace auto_aim
 {
+class Tracker;
 struct FirePlan;
 struct ShotDiagnostics;
 }  // namespace auto_aim
@@ -37,23 +38,23 @@ public:
   // 数字分类图案拼接图（/detector/number_img，原布局第二个 ImageViewPanel）
   void publish_number_image(const std::list<auto_aim::Armor> & armors);
 
-  // rm_auto_aim-compatible topics used by the supplied Foxglove layouts.
+  // 向布局发布 odom 系下的装甲板和车体位姿。
   void publish_rmvision(
     const std::list<auto_aim::Armor> & armors, const std::list<auto_aim::Target> & targets,
-    const Eigen::Vector4d & aim_xyza);
+    const Eigen::Vector4d & aim_xyza, cv::Size image_size);
 
   // 3D 面板 Marker 话题（CDR 编码 visualization_msgs/msg/MarkerArray）
   void publish_detector_markers(const std::list<auto_aim::Armor> & armors);   // /detector/marker
   void publish_tracker_markers(const std::list<auto_aim::Target> & targets);  // /tracker/marker
   void publish_debug(                                                         // /dge/debug
-    double fps, const io::Command & command, const std::list<auto_aim::Target> & targets,
+    const auto_aim::Tracker & tracker, double fps, const io::Command & command, const std::list<auto_aim::Target> & targets,
     const std::list<auto_aim::Armor> & armors, bool aim_valid, const Eigen::Vector4d & aim_xyza,
     const Eigen::Vector3d & gimbal_ypr = Eigen::Vector3d::Zero(),
     const std::vector<io::SimTargetTruth> & truths = {},
     const auto_aim::FirePlan * fire_plan = nullptr,
     const auto_aim::ShotDiagnostics * shot = nullptr);
 
-  // 一次性：读取配置里的相机内参/外参，并发布 /camera_info
+  // 内外参读取一次，/camera_info 随图像发布。
   void configure_camera(const std::string & config_path);
 
   // 每个图像帧：发布 /tf（odom -> gimbal_link -> camera_optical_frame）
@@ -61,8 +62,8 @@ public:
 
   // 每个图像帧：发布 /dge/scene（检测装甲板 / 跟踪目标 / 自车云台 / 瞄准点的 3D 实体）
   void publish_scene(
-    const std::list<auto_aim::Armor> & armors, const std::list<auto_aim::Target> & targets,
-    bool aim_valid, const Eigen::Vector4d & aim_xyza,
+    const auto_aim::Tracker & tracker, const std::list<auto_aim::Armor> & armors,
+    const std::list<auto_aim::Target> & targets, bool aim_valid, const Eigen::Vector4d & aim_xyza,
     const Eigen::Quaterniond & gimbal_world_q = Eigen::Quaterniond::Identity());
 
   // 每个图像帧：发布 /dge/prediction（跟踪目标未来一段时间的预测轨迹）

@@ -4,6 +4,7 @@
 #include <optional>
 
 #include "io/cboard.hpp"
+#include "tasks/auto_aim/aimer.hpp"
 #include "tasks/auto_aim/shooter.hpp"
 #include "tasks/auto_aim/tracker.hpp"
 #include "tasks/omniperception/decider.hpp"

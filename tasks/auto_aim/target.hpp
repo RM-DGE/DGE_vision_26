@@ -1,86 +1,47 @@
 #ifndef AUTO_AIM__TARGET_HPP
 #define AUTO_AIM__TARGET_HPP
 
-#include <Eigen/Dense>
 #include <array>
 #include <chrono>
 #include <cstddef>
-#include <list>
-#include <vector>
 
 #include "armor.hpp"
 #include "rmcs_ekf/rmcs_ekf.hpp"
 
 namespace auto_aim
 {
-
-/// 4-armor target backed only by the rmcs pixel-domain EKF.
-///
-/// DGE no longer keeps the legacy sp_vision 3D EKF for 2/3-armor targets
-/// (balance / outpost / base). Tracker drops those detections instead.
+// 目标快照。外推不改变跟踪器的状态和协方差。
 class Target
 {
 public:
-  ArmorName name;
-  ArmorType armor_type;
-  ArmorPriority priority;
-  bool isinit = false;
+  ArmorName name = not_armor;
+  ArmorType armor_type = small;
+  ArmorPriority priority = fifth;
+  std::size_t track_id = 0;
 
-  Target() = default;
-  Target(
-    const Armor & armor, std::chrono::steady_clock::time_point t,
-    const rmcs_ekf::Config & ekf_config, const rmcs_ekf::CameraFeature & camera);
+  static Target synthetic(double x, double vyaw, double radius, double h);
 
-  /// 测试/离线规划用的虚拟 4 板目标；不依赖相机和检测。
-  static auto synthetic(double x, double vyaw, double radius, double h) -> Target;
-
-  void predict(std::chrono::steady_clock::time_point t);
-
-  /// 轻量外推副本：外推状态和副本时间，不传播协方差，不修改原 Target。
-  /// 供 Aimer / Planner / Foxglove 查询未来时刻使用。
-  auto at(double dt) const -> Target;
-
-  auto time() const -> std::chrono::steady_clock::time_point { return t_; }
-
-  // 整帧观测统一关联，再按端点对顺序更新。
-  void update(const std::list<Armor> & armors, const rmcs_ekf::CameraFeature & camera);
-
-  auto state() const -> rmcs_ekf::State;
-  auto full() const -> std::array<rmcs_ekf::Armor3d, 4>;
-  auto xyza_list() const -> std::vector<Eigen::Vector4d>;
-  auto converge() const -> bool;
-  auto diverged() const -> bool;
-  auto jumped() const -> bool;
-  auto last_id() const -> int;
-  bool geometry_ready(int plate_id) const
-  {
-    return plate_id >= 0 && plate_id < 4 && rmcs_model_.geometry_ready()[plate_id % 2];
-  }
-  auto armor_count() const -> std::size_t;
-  // 初始化来源：0 = 未初始化，1 = Solver 验收后的位姿。
-  auto init_source() const -> int { return init_source_; }
-
-  // EKF 更新、协方差和收敛诊断，供 Foxglove / PlotJuggler 使用。
-  auto diagnostics() const -> rmcs_ekf::Diagnostics;
-  const rmcs_ekf::UpdateReport & update_report() const { return rmcs_model_.last_report(); }
-  Color color() const { return color_; }
-  auto future_covariance(double dt) const -> rmcs_ekf::RobotModel::Covariance
-  {
-    return rmcs_model_.future_covariance(dt);
-  }
-
-  bool checkinit() const { return isinit; }
+  Target at(double dt) const;
+  std::chrono::steady_clock::time_point time() const { return t_; }
+  rmcs_ekf::State state() const { return rmcs_ekf::state_components(x_); }
+  std::array<rmcs_ekf::Armor3d, 4> full() const { return rmcs_ekf::armor_poses(x_); }
+  std::array<Eigen::Vector4d, 4> xyza_list() const;
+  int last_id() const { return last_id_; }
+  bool geometry_ready(int id) const { return ready_[id % 2]; }
 
 private:
-  std::chrono::steady_clock::time_point t_;
+  friend class Tracker;
+  Target() = default;
+  Target(
+    const Armor & armor, const rmcs_ekf::RobotModel & model,
+    std::chrono::steady_clock::time_point t, std::size_t id);
+  void update(const rmcs_ekf::RobotModel & model, std::chrono::steady_clock::time_point t);
 
-  // 4-armor pixel-domain EKF (rmcs port)
-  int init_source_ = 0;
-  rmcs_ekf::RobotModel rmcs_model_;
-  bool frame_valid_ = false;
-  Color color_ = Color::extinguish;
+  std::chrono::steady_clock::time_point t_{};
+  rmcs_ekf::StateVector x_ = rmcs_ekf::StateVector::Zero();
+  std::array<bool, 2> ready_{};
+  int last_id_ = -1;
 };
-
 }  // namespace auto_aim
 
 #endif  // AUTO_AIM__TARGET_HPP

@@ -1,9 +1,11 @@
 #ifndef AUTO_AIM__SOLVER_HPP
 #define AUTO_AIM__SOLVER_HPP
 
-#include <Eigen/Dense>  // 必须在opencv2/core/eigen.hpp上面
+#include <Eigen/Dense>
 #include <Eigen/Geometry>
+#include <list>
 #include <opencv2/core/eigen.hpp>
+#include <optional>
 
 #include "armor.hpp"
 #include "rmcs_ekf/rmcs_ekf.hpp"
@@ -20,23 +22,20 @@ public:
 
   void set_R_gimbal2world(const Eigen::Quaterniond & q);
 
-  // Camera intrinsics + camera pose in the current world frame, for the
-  // rmcs pixel-domain EKF.
-  auto camera_feature() const -> rmcs_ekf::CameraFeature;
+  const rmcs_ekf::CameraFeature & camera_feature() const { return camera_; }
+  const rmcs_ekf::Config & ekf_config() const { return ekf_config_; }
 
-  [[nodiscard]] bool solve(Armor & armor) const;
+  std::optional<rmcs_ekf::StateVector> solve(Armor & armor) const;
+  void prepare_display(std::list<Armor> & armors) const;
 
   std::vector<cv::Point2f> reproject_armor(
     const Eigen::Vector3d & xyz_in_world, double yaw, ArmorType type, ArmorName name) const;
 
-  double oupost_reprojection_error(Armor armor, const double & picth);
-
-  std::vector<cv::Point2f> world2pixel(const std::vector<cv::Point3f> & worldPoints);
+  std::vector<cv::Point2f> world2pixel(const std::vector<cv::Point3f> & world_points) const;
 
 private:
   rmcs_ekf::Config ekf_config_;
-  cv::Mat camera_matrix_;
-  cv::Mat distort_coeffs_;
+  rmcs_ekf::CameraFeature camera_;
   Eigen::Matrix3d R_gimbal2imubody_;
   Eigen::Matrix3d R_camera2gimbal_;
   Eigen::Vector3d t_camera2gimbal_;

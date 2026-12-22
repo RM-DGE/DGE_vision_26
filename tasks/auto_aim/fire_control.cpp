@@ -28,18 +28,16 @@ FireControlConfig load_fire_control_config(const std::string & path)
 {
   FireControlConfig config;
   const auto yaml = YAML::LoadFile(path)["fire_control"];
-  if (!yaml) return config;
-  config.max_half_window = yaml["attack_window_deg"].as<double>(120.0) * M_PI / 360.0;
-  config.max_yaw_speed = yaml["max_yaw_speed"].as<double>(config.max_yaw_speed);
-  config.max_yaw_acc = yaml["max_yaw_acc"].as<double>(config.max_yaw_acc);
-  config.capability_ratio = yaml["capability_ratio"].as<double>(config.capability_ratio);
-  config.window_hysteresis = yaml["window_hysteresis"].as<double>(config.window_hysteresis);
-  config.mode_min_dwell = yaml["mode_min_dwell_ms"].as<double>(40.0) / 1000.0;
-  config.degraded_enter_speed =
-    yaml["degraded_enter_speed"].as<double>(config.degraded_enter_speed);
-  config.degraded_exit_speed = yaml["degraded_exit_speed"].as<double>(config.degraded_exit_speed);
-  config.zero_window_hold = yaml["zero_window_hold_ms"].as<double>(80.0) / 1000.0;
-  config.recover_half_window = yaml["recover_window_deg"].as<double>(3.0) * M_PI / 180.0;
+  config.max_half_window = yaml["attack_window_deg"].as<double>() * M_PI / 360.0;
+  config.max_yaw_speed = yaml["max_yaw_speed"].as<double>();
+  config.max_yaw_acc = yaml["max_yaw_acc"].as<double>();
+  config.capability_ratio = yaml["capability_ratio"].as<double>();
+  config.window_hysteresis = yaml["window_hysteresis"].as<double>();
+  config.mode_min_dwell = yaml["mode_min_dwell_ms"].as<double>() / 1000.0;
+  config.degraded_enter_speed = yaml["degraded_enter_speed"].as<double>();
+  config.degraded_exit_speed = yaml["degraded_exit_speed"].as<double>();
+  config.zero_window_hold = yaml["zero_window_hold_ms"].as<double>() / 1000.0;
+  config.recover_half_window = yaml["recover_window_deg"].as<double>() * M_PI / 180.0;
   return config;
 }
 
@@ -117,16 +115,14 @@ void FireControl::reset()
 
 FireSelection FireControl::select(const Target & target, std::chrono::steady_clock::time_point now)
 {
-  if (initialized_ && (now < last_time_ || target.name != target_name_)) reset();
+  if (initialized_ && (now < last_time_ || target.track_id != track_id_)) reset();
   last_time_ = now;
-  target_name_ = target.name;
+  track_id_ = target.track_id;
   FireSelection result;
   const auto state = target.state();
   const auto plates = target.xyza_list();
   const double distance = std::hypot(state.x, state.y);
-  if (
-    !target.checkinit() || !std::isfinite(state.rotation_speed) || !std::isfinite(distance) ||
-    distance < 0.01) {
+  if (!std::isfinite(state.rotation_speed) || !std::isfinite(distance) || distance < 0.01) {
     reset();
     return result;
   }

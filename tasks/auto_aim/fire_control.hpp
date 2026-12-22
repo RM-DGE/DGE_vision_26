@@ -96,7 +96,7 @@ private:
   FireMode mode_ = FireMode::boundary;
   int locked_plate_ = -1;
   int height_group_ = -1;
-  ArmorName target_name_ = ArmorName::not_armor;
+  std::size_t track_id_ = 0;
   std::chrono::steady_clock::time_point mode_since_{};
   std::chrono::steady_clock::time_point last_time_{};
   std::optional<std::chrono::steady_clock::time_point> zero_since_;

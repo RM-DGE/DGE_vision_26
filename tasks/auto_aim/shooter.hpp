@@ -3,8 +3,8 @@
 
 #include <string>
 
+#include "fire_control.hpp"
 #include "io/command.hpp"
-#include "tasks/auto_aim/aimer.hpp"
 #include "tools/imu_time_buffer.hpp"
 
 namespace auto_aim
@@ -35,16 +35,6 @@ public:
   bool shoot(
     const io::Command & command, const FirePlan & plan, const Eigen::Vector3d & gimbal_pos);
   const ShotDiagnostics & diagnostics() const { return diagnostics_; }
-
-  // 兼容运行入口，使用最新真实 IMU 样本及相同外参，并检查样本年龄。
-  bool shoot(
-    const io::Command & command, const Aimer & aimer, const std::list<Target> & targets,
-    const tools::time_sync::ImuQuery & attitude, const Solver & solver);
-
-  // 几何检查入口，供离线测试或自行保证姿态时刻的调用方使用。
-  bool shoot(
-    const io::Command & command, const auto_aim::Aimer & aimer,
-    const std::list<auto_aim::Target> & targets, const Eigen::Vector3d & gimbal_pos);
 
 private:
   double width_m_;

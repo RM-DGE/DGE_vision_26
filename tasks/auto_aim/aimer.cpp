@@ -78,20 +78,21 @@ std::optional<FireCandidate> Aimer::solve_point(
 }
 
 io::Command Aimer::aim(
-  std::list<Target> targets, std::chrono::steady_clock::time_point timestamp, double bullet_speed,
-  bool to_now)
+  const std::list<Target> & targets, std::chrono::steady_clock::time_point timestamp,
+  double bullet_speed, bool to_now)
 {
   plan_ = {};
   debug_aim_point = {};
-  if (targets.empty() || !targets.front().checkinit()) {
+  if (targets.empty()) {
     reset();
     return {false, false, 0.0, 0.0};
   }
   const auto & base = targets.front();
   const auto state = base.state();
-  if (!std::isfinite(bullet_speed) || !std::isfinite(state.rotation_speed))
+  if (!std::isfinite(bullet_speed) || bullet_speed < 14.0) {
+    plan_.reason = "invalid_bullet_speed";
     return {false, false, 0.0, 0.0};
-  if (bullet_speed < 14.0) bullet_speed = 23.0;
+  }
   const auto now = to_now ? std::chrono::steady_clock::now() : timestamp;
   const double process_time = to_now ? tools::delta_time(now, base.time()) : 0.005;
   const double delay =

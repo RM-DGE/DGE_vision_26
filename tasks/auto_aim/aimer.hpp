@@ -17,8 +17,8 @@ public:
   AimPoint debug_aim_point;
   explicit Aimer(const std::string & config_path);
   io::Command aim(
-    std::list<Target> targets, std::chrono::steady_clock::time_point timestamp, double bullet_speed,
-    bool to_now = true);
+    const std::list<Target> & targets, std::chrono::steady_clock::time_point timestamp,
+    double bullet_speed, bool to_now = true);
 
   const FirePlan & fire_plan() const { return plan_; }
   void reset();

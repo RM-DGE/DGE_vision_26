@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16.3)
 
-project(sp_vision)
+project(sp_vision VERSION 0.81)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,29 +12,15 @@ message(STATUS "--------------------CMAKE_BUILD_TYPE: ${CMAKE_BUILD_TYPE}-------
 find_package(OpenCV REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(yaml-cpp REQUIRED)
-# Fingerprint compiled estimator sources independently of uncommitted Git state.
-file(GLOB_RECURSE EKF_STAMP_SOURCES CONFIGURE_DEPENDS
-  "${PROJECT_SOURCE_DIR}/tasks/auto_aim/*.cpp" "${PROJECT_SOURCE_DIR}/tasks/auto_aim/*.hpp"
-  "${PROJECT_SOURCE_DIR}/tools/ekf_*.cpp" "${PROJECT_SOURCE_DIR}/tools/ekf_*.hpp")
-set(EKF_STAMP_INPUT "")
-foreach(EKF_FILE IN LISTS EKF_STAMP_SOURCES)
-  file(SHA256 "${EKF_FILE}" EKF_FILE_HASH)
-  string(APPEND EKF_STAMP_INPUT "${EKF_FILE_HASH}")
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${EKF_FILE}")
-endforeach()
-string(SHA256 EKF_SOURCE_HASH "${EKF_STAMP_INPUT}")
-add_compile_definitions(HHH_EKF_SOURCE_HASH="${EKF_SOURCE_HASH}")
+
 option(EKF_ONLY "Build EKF algorithm checks and replay without hardware dependencies" OFF)
 if(EKF_ONLY)
   include(CTest)
-  find_package(fmt REQUIRED)
-  find_package(spdlog REQUIRED)
   find_package(nlohmann_json REQUIRED)
   add_library(ekf_core STATIC
     tasks/auto_aim/rmcs_ekf/rmcs_ekf.cpp
     tasks/auto_aim/rmcs_ekf/projection.cpp
     tasks/auto_aim/rmcs_ekf/association.cpp
-    tools/logger.cpp
     tools/math_tools.cpp
     tasks/auto_aim/armor.cpp
     tasks/auto_aim/solver.cpp
@@ -42,19 +28,22 @@ if(EKF_ONLY)
     tasks/auto_aim/tracker.cpp
     tasks/auto_aim/aimer.cpp
     tasks/auto_aim/fire_control.cpp
+    tasks/auto_aim/shooter.cpp
     tools/trajectory.cpp)
   target_include_directories(ekf_core PUBLIC ${PROJECT_SOURCE_DIR} ${OpenCV_INCLUDE_DIRS})
-  target_link_libraries(ekf_core PUBLIC Eigen3::Eigen yaml-cpp ${OpenCV_LIBS} fmt::fmt spdlog::spdlog nlohmann_json::nlohmann_json)
+  target_link_libraries(ekf_core PUBLIC Eigen3::Eigen yaml-cpp ${OpenCV_LIBS})
   add_executable(ekf_replay tools/ekf_replay.cpp)
-  target_link_libraries(ekf_replay PRIVATE ekf_core)
+  target_link_libraries(ekf_replay PRIVATE ekf_core nlohmann_json::nlohmann_json)
   if(BUILD_TESTING)
-    add_executable(ekf_algorithm_test tests/ekf_algorithm_test.cpp tasks/auto_aim/shooter.cpp)
+    add_executable(ekf_algorithm_test tests/ekf_algorithm_test.cpp)
     target_link_libraries(ekf_algorithm_test PRIVATE ekf_core)
-    add_test(NAME ekf_algorithm COMMAND ekf_algorithm_test
-      ${PROJECT_SOURCE_DIR}/configs/daedalus.yaml ${PROJECT_SOURCE_DIR}/configs/sentry.yaml)
-    add_executable(fire_control_test tests/fire_control_test.cpp tasks/auto_aim/shooter.cpp)
+    add_executable(fire_control_test tests/fire_control_test.cpp)
     target_link_libraries(fire_control_test PRIVATE ekf_core)
-    add_test(NAME fire_control COMMAND fire_control_test ${PROJECT_SOURCE_DIR}/configs/daedalus.yaml)
+    foreach(config IN ITEMS standard3 sentry daedalus)
+      set(config_path "${PROJECT_SOURCE_DIR}/configs/${config}.yaml")
+      add_test(NAME ekf_algorithm_${config} COMMAND ekf_algorithm_test "${config_path}")
+      add_test(NAME fire_control_${config} COMMAND fire_control_test "${config_path}")
+    endforeach()
   endif()
   return()
 endif()

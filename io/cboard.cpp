@@ -17,11 +17,20 @@
 
 #include <utility>
 
+#include "Daedalus/daedalus_cboard.hpp"
 #include "tools/math_tools.hpp"
 #include "tools/yaml.hpp"
 
 namespace io
 {
+
+std::unique_ptr<CBoardBase> make_cboard(const std::string & config_path)
+{
+  const auto name = YAML::LoadFile(config_path)["cboard_name"].as<std::string>();
+  if (name == "daedalus") return std::make_unique<DaedalusCBoard>(config_path);
+  if (name == "cboard") return std::make_unique<CBoard>(config_path);
+  throw std::invalid_argument("Unknown cboard_name: " + name);
+}
 
 //初始化C板通信
 CBoard::CBoard(const std::string & config_path)
@@ -153,8 +162,8 @@ void CBoard::callback(const std::vector<uint8_t> & frame)
     static auto last_log_time = std::chrono::steady_clock::time_point::min();
     if (tools::delta_time(timestamp, last_log_time) >= 1.0) {
       tools::logger()->info(
-        "[CBoard] Speed: {:.2f}, Mode: {}, Shoot: {}",  //, FT: {:.2f}",
-        bullet_speed);                                  //, ft_angle);, SHOOT_MODES[shoot_mode]
+        "[CBoard] Speed: {:.2f}, Mode: {}, Shoot: {}", bullet_speed.load(),
+        MODES[static_cast<int>(mode)], shoot_mode);
       last_log_time = timestamp;
     }
   } else {

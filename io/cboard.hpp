@@ -2,9 +2,11 @@
 #define IO__CBOARD_HPP
 
 #include <Eigen/Geometry>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -14,6 +16,7 @@
 #include "io/socketserial.hpp"
 #include "tools/imu_time_buffer.hpp"
 #include "tools/logger.hpp"
+#include "tools/time_sync_config.hpp"
 
 namespace io
 {
@@ -99,7 +102,7 @@ public:
   CBoardBase() = default;
   virtual ~CBoardBase() = default;
 
-  double bullet_speed = 0;
+  std::atomic<double> bullet_speed{0};
   Mode mode = Mode::idle;
   int shoot_mode = 0;
   double ft_angle = 0;
@@ -115,6 +118,14 @@ public:
     result.status = tools::time_sync::ImuQueryStatus::invalid_sample;
     return result;
   }
+  tools::time_sync::ImuQuery image_imu(
+    tools::time_sync::TimePoint image_time, const tools::time_sync::TimeSyncConfig & config)
+  {
+    return imu_query(
+      tools::time_sync::query_time(image_time, config.imu_delay_ms), config.max_gap_ms,
+      config.wait_ms);
+  }
+
   // Compatibility API: failure is explicit, never a fabricated/old attitude.
   virtual Eigen::Quaterniond imu_at(std::chrono::steady_clock::time_point timestamp)
   {
@@ -166,6 +177,8 @@ private:
   std::string read_yaml(const std::string & config_path);
   int read_baudrate(const std::string & config_path);
 };
+
+std::unique_ptr<CBoardBase> make_cboard(const std::string & config_path);
 
 }  // namespace io
 
