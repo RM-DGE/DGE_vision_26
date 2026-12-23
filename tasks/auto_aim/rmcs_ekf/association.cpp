@@ -55,8 +55,8 @@ struct Pair
 }  // namespace
 
 std::vector<ArmorMatch> associate_armors(
-  const StateVector & x, const Covariance & P, const Projector & projector,
-  const std::vector<Armor2d> & observations, const Config & config, UpdateReport & report)
+  const StateVector & x, const Projector & projector,
+  const std::vector<Armor2d> & observations, double gap_px, UpdateReport & report)
 {
   if (observations.empty()) return {};
   std::array<std::optional<PlateProjection>, 4> projection;
@@ -75,33 +75,21 @@ std::vector<ArmorMatch> associate_armors(
   }
   if (anchor < 0) return {};
 
-  // 先确定最接近的一块板，再由图像左右关系确定相邻板。两者使用同一预测。
+  // 只确定对应关系。两块板均使用帧初先验，互不依赖校正结果。
   std::vector<ArmorMatch> matches;
-  auto accept = [&](int id, const Pair & pair) {
-    if (pair.index < 0) return;
-    const auto & obs = observations[pair.index];
-    const auto & p = *projection[id];
-    const Measurement r = obs.pixels() - p.pixels;
-    Eigen::Matrix<double, 8, 8> S = p.H * P * p.H.transpose();
-    S.diagonal().array() += config.noise_observation;
-    const double nis = r.dot(S.llt().solve(r));
-    if (pair.second - pair.rms < config.association_gap_px) {
+  auto add = [&](int id, const Pair & pair) {
+    if (pair.second - pair.rms < gap_px) {
       report.ambiguous = true;
       report.candidate_count[id] = 2;
       return;
     }
+    const auto & obs = observations[pair.index];
+    const auto & p = *projection[id];
     report.observation_id[id] = obs.id;
-    const bool ok = nis <= config.nis_limit;
-    report.candidate_count[id] = ok;
-    for (int side = 0; side < 2; ++side) {
-      auto & bar = report.bars[2 * id + side];
-      bar.residual = r.segment<4>(4 * side);
-      bar.nis = nis;
-      bar.status = ok ? LightbarStatus::accepted : LightbarStatus::nis;
-    }
-    if (ok) matches.push_back({id, r, p.H});
+    report.candidate_count[id] = 1;
+    matches.push_back({id, obs.pixels() - p.pixels, p.H});
   };
-  accept(anchor, best[anchor]);
+  add(anchor, best[anchor]);
   if (matches.empty() || observations.size() == 1) return matches;
 
   const auto & first = observations[best[anchor].index];
@@ -115,7 +103,7 @@ std::vector<ArmorMatch> associate_armors(
     next.consider(i, .5 * (obs.pixels() - projection[id]->pixels).norm());
     if (next.index == i) neighbor = id;
   }
-  if (neighbor >= 0) accept(neighbor, next);
+  if (neighbor >= 0) add(neighbor, next);
   return matches;
 }
 }  // namespace rmcs_ekf

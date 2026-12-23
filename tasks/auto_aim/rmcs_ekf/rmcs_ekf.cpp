@@ -79,7 +79,8 @@ void RobotModel::reset(const StateVector & initial, const CameraFeature & camera
   x_ = initial;
   last_id_ = 0;
   updates_ = 0;
-  elapsed_ = previous_dt_ = interval_variance_ = 0;
+  elapsed_ = previous_dt_ = interval_variance_ = interval_weight_ = 0;
+  held_.reset();
   geometry_ = {};
   ready_ = {};
 
@@ -95,7 +96,7 @@ void RobotModel::reset(const StateVector & initial, const CameraFeature & camera
   // 初始均值来自单板 PnP。首帧像素只约束初始协方差。
   const Projector projector(camera);
   const auto plate = project_plate(projector, armor_pose(x_, 0), x_).value();
-  correct(plate.H, Measurement::Zero(), 0);
+  correct(plate.H, Measurement::Zero());
 }
 
 void RobotModel::predict(double dt)
@@ -120,22 +121,95 @@ void RobotModel::predict(double dt)
   // 保留接收时间。以相邻间隔差的均方估计采样间隔波动。
   if (previous_dt_ > 0) {
     const double delta = dt - previous_dt_;
-    interval_variance_ += .2 * (delta * delta - interval_variance_);
+    // 首次差分以前没有观测。用已有样本的权重和归一化指数均值。
+    constexpr double alpha = .2;
+    interval_weight_ += alpha * (1 - interval_weight_);
+    interval_variance_ += alpha / interval_weight_ * (delta * delta - interval_variance_);
   }
   previous_dt_ = dt;
+  // 把接收间隔误差作为预测相位的不确定性，同帧各板共享。
+  P_(6, 6) += interval_variance_ * (x_[7] * x_[7] + P_(7, 7));
+}
+
+namespace
+{
+Eigen::Vector2d mean_shift(const Measurement & residual)
+{
+  return Eigen::Map<const Eigen::Matrix<double, 2, 4>>(residual.data()).rowwise().mean();
+}
+}  // namespace
+
+// t-1 的整板新息超限时，只等 t 这一帧。比较同槽的水平和竖直位移。
+// 短时间内近似匀速的共同位移按接收间隔插值。上帧四点的形变仍然保留。
+bool RobotModel::supported(
+  double dt, const std::vector<Armor2d> & armors, const CameraFeature & camera) const
+{
+  if (armors.empty()) return false;
+  const auto & last = *held_;
+  const auto x = extrapolate(x_, dt);
+  const Projector projector(camera);
+  const auto pose = armor_pose(x, last.id);
+  if (!projector.front_facing(pose)) return false;
+  const auto plate = project_plate(projector, pose, x);
+  if (!plate) return false;
+
+  const auto distance = [&](const Armor2d & a) {
+    return (a.pixels() - plate->pixels).squaredNorm();
+  };
+  const auto nearest = std::min_element(
+    armors.begin(), armors.end(),
+    [&](const Armor2d & a, const Armor2d & b) { return distance(a) < distance(b); });
+  const double fraction = last.dt / (last.dt + dt);
+  const Eigen::Vector2d shift = fraction * mean_shift(nearest->pixels() - plate->pixels);
+  const Measurement error = last.residual - shift.replicate<4, 1>();
+  return error.squaredNorm() <= config_.nis_limit * config_.noise_observation;
 }
 
 UpdateReport RobotModel::step(
   double dt, const std::vector<Armor2d> & armors, const CameraFeature & camera)
 {
-  predict(dt);
   UpdateReport report;
   report.nis_active = true;
+  // 这里仍处于上帧的预测时刻。只提交原观测一次，不修订已输出的历史。
+  if (held_) {
+    if (supported(dt, armors, camera)) {
+      correct(held_->H, held_->residual);
+      report.applied_slot = last_id_ = held_->id;
+      ++updates_;
+      std::array<bool, 2> good{};
+      good[last_id_ % 2] = held_->residual.squaredNorm() <= 16 * config_.noise_observation;
+      confirm_geometry(good);
+    }
+    held_.reset();
+  }
+
+  predict(dt);
   const Projector projector(camera);
-  const double phase_variance = interval_variance_ * (x_[7] * x_[7] + P_(7, 7));
-  Covariance prior = P_;
-  prior(6, 6) += phase_variance;
-  const auto matches = associate_armors(x_, prior, projector, armors, config_, report);
+  const auto pairs = associate_armors(x_, projector, armors, config_.association_gap_px, report);
+
+  std::vector<ArmorMatch> matches;
+  for (const auto & pair : pairs) {
+    const auto & r = pair.residual;
+    Eigen::Matrix<double, 8, 8> S = pair.H * P_ * pair.H.transpose();
+    S.diagonal().array() += config_.noise_observation;
+    const double nis = r.dot(S.llt().solve(r));
+    const bool ok = nis <= config_.nis_limit;
+    for (int side = 0; side < 2; ++side) {
+      auto & bar = report.bars[2 * pair.id + side];
+      bar.residual = r.segment<4>(4 * side);
+      bar.nis = nis;
+      bar.status = ok ? LightbarStatus::accepted : LightbarStatus::nis;
+    }
+    if (ok) {
+      matches.push_back(pair);
+    } else if (armors.size() == 1) {
+      const Measurement shape = r - mean_shift(r).replicate<4, 1>();
+      if (shape.squaredNorm() <= config_.nis_limit * config_.noise_observation) {
+        held_ = HeldPlate{pair.id, r, pair.H, dt};
+        report.held_slot = pair.id;
+      }
+    }
+  }
   if (matches.empty()) return report;
 
   const int n = 8 * static_cast<int>(matches.size());
@@ -149,19 +223,18 @@ UpdateReport RobotModel::step(
     good[match.id % 2] = match.residual.squaredNorm() <= 16 * config_.noise_observation;
     row += 8;
   }
-  correct(H, residual, phase_variance);
+  correct(H, residual);
   last_id_ = matches.front().id;
   ++updates_;
-  learn_geometry(good);
+  confirm_geometry(good);
   return report;
 }
 
 void RobotModel::correct(
-  const Eigen::MatrixXd & H, const Eigen::VectorXd & residual, double phase_variance)
+  const Eigen::MatrixXd & H, const Eigen::VectorXd & residual)
 {
-  // 一帧共享同一个相位误差，双板之间也保留它的协方差。
-  Eigen::MatrixXd R = phase_variance * H.col(6) * H.col(6).transpose();
-  R.diagonal().array() += config_.noise_observation;
+  const Eigen::MatrixXd R =
+    config_.noise_observation * Eigen::MatrixXd::Identity(H.rows(), H.rows());
   const Eigen::MatrixXd S = H * P_ * H.transpose() + R;
   const Eigen::MatrixXd K = S.llt().solve(H * P_).transpose();
   x_ += K * residual;
@@ -171,7 +244,7 @@ void RobotModel::correct(
   P_ = .5 * (posterior + posterior.transpose());
 }
 
-void RobotModel::learn_geometry(const std::array<bool, 2> & good)
+void RobotModel::confirm_geometry(const std::array<bool, 2> & good)
 {
   for (int g = 0; g < 2; ++g) {
     if (ready_[g]) continue;

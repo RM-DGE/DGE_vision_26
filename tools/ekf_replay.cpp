@@ -52,6 +52,8 @@ Json trace(const auto_aim::Tracker & tracker, bool has_target)
     {"observation_id", update.observation_id}, {"candidate_count", update.candidate_count},
     {"ambiguous", update.ambiguous},           {"nis_active", update.nis_active},
     {"accepted", update.accepted()},           {"rejected", update.rejected()}};
+  result["held_slot"] = update.held_slot;
+  result["applied_slot"] = update.applied_slot;
   for (const auto & bar : update.bars) {
     Json entry = {{"status", to_string(bar.status)}};
     if (std::isfinite(bar.nis)) {
@@ -115,7 +117,8 @@ int main(int argc, char ** argv)
       if (!out.is_open()) out.open(output);
       out << result.dump() << '\n';
     }
-    std::cout << tools::kEkfAlgorithm << " frames=" << frames << " trace=" << output << '\n';
+    std::cout << "RobotModel4_v0.82 input=" << tools::kEkfAlgorithm << " frames=" << frames
+              << " trace=" << output << '\n';
     return frames ? 0 : 2;
   } catch (const std::exception & e) {
     std::cerr << "ekf_replay: " << e.what() << '\n';

@@ -6,6 +6,7 @@
 #include <Eigen/Dense>
 #include <array>
 #include <limits>
+#include <optional>
 #include <opencv2/core.hpp>
 #include <vector>
 
@@ -101,6 +102,9 @@ struct UpdateReport
   std::array<LightbarUpdate, 8> bars{};
   bool ambiguous = false;
   bool nis_active = false;
+  // 当帧未入滤的单板与上一帧延迟生效的单板分开记账。
+  int held_slot = -1;
+  int applied_slot = -1;
   int accepted() const;
   int rejected() const;
   bool complete(int id) const;
@@ -129,19 +133,30 @@ private:
     double first = 0, last = 0;
   };
 
+  struct HeldPlate
+  {
+    int id;
+    Measurement residual;
+    Eigen::Matrix<double, 8, 11> H;
+    double dt;
+  };
+
+  std::optional<HeldPlate> held_;
   Config config_;
   StateVector x_ = StateVector::Zero();
   Covariance P_ = Covariance::Zero();
-  double previous_dt_ = 0, interval_variance_ = 0;
+  double previous_dt_ = 0, interval_variance_ = 0, interval_weight_ = 0;
   int last_id_ = 0;
   int updates_ = 0;
   double elapsed_ = 0;
   std::array<Geometry, 2> geometry_{};
   std::array<bool, 2> ready_{};
 
+  bool supported(
+    double dt, const std::vector<Armor2d> & armors, const CameraFeature & camera) const;
   void predict(double dt);
-  void correct(const Eigen::MatrixXd & H, const Eigen::VectorXd & residual, double phase_variance);
-  void learn_geometry(const std::array<bool, 2> & good);
+  void correct(const Eigen::MatrixXd & H, const Eigen::VectorXd & residual);
+  void confirm_geometry(const std::array<bool, 2> & good);
 };
 }  // namespace rmcs_ekf
 

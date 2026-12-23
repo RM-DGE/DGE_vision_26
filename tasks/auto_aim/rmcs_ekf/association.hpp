@@ -24,8 +24,8 @@ std::optional<PlateProjection> project_plate(
   const Projector & projector, const Armor3d & pose, const StateVector & x);
 
 std::vector<ArmorMatch> associate_armors(
-  const StateVector & x, const Covariance & P, const Projector & projector,
-  const std::vector<Armor2d> & observations, const Config & config, UpdateReport & report);
+  const StateVector & x, const Projector & projector,
+  const std::vector<Armor2d> & observations, double gap_px, UpdateReport & report);
 }  // namespace rmcs_ekf
 
 #endif  // AUTO_AIM__RMCS_EKF__ASSOCIATION_HPP

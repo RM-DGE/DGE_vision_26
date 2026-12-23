@@ -161,6 +161,37 @@ void initial_information()
     "first image constrains the observed plate, but not the unknown angular rate");
 }
 
+void temporal_support()
+{
+  const auto x = car(2.5, CV_PI);
+  auto shifted = [&](float dx) {
+    auto a = observe(x);
+    for (auto p : {&a[0].tl, &a[0].tr, &a[0].bl, &a[0].br}) p->x += dx;
+    return a;
+  };
+  rmcs_ekf::RobotModel model;
+  model.reset(x, camera());
+  for (int i = 0; i < 45; ++i) model.step(1. / 30, observe(x), camera());
+  auto isolated = model;
+  auto reverse = model;
+  reverse.step(1. / 30, shifted(40), camera());
+  require(
+    reverse.step(1. / 30, shifted(-80), camera()).applied_slot < 0,
+    "opposite displacement does not confirm the previous measurement");
+  const auto wait = model.step(1. / 30, shifted(40), camera());
+  require(wait.held_slot == 0 && !wait.accepted(), "do not retroactively change first output");
+  const auto motion = model.step(1. / 30, shifted(80), camera());
+  require(motion.applied_slot == 0, "sustained displacement confirms the previous observation");
+  isolated.step(1. / 30, shifted(40), camera());
+  const auto clean = isolated.step(1. / 30, observe(x), camera());
+  require(clean.applied_slot < 0 && isolated.updates() == 46, "one impulse must be discarded");
+  isolated.step(1. / 30, shifted(40), camera());
+  isolated.step(1. / 30, {}, camera());
+  require(isolated.step(1. / 30, shifted(80), camera()).applied_slot < 0, "hold lasts one frame");
+  isolated.reset(x, camera());
+  require(isolated.step(1. / 30, shifted(80), camera()).applied_slot < 0, "reset clears hold");
+}
+
 void competing_plates()
 {
   const auto x = car(5, -3 * CV_PI / 4);
@@ -813,6 +844,7 @@ int main(int argc, char ** argv)
   const std::string config = argc > 1 ? argv[1] : "configs/daedalus.yaml";
   run("vertical motion", vertical_motion);
   run("isolated shift", isolated_shift);
+  run("temporal support", temporal_support);
   run("initial information", initial_information);
   run("late geometry", late_geometry);
   run("aim switching", [&] { aim_switching(config); });
