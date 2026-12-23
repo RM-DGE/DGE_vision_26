@@ -170,6 +170,13 @@ target_link_libraries(calibrate_robotworld_handeye ${OpenCV_LIBS} fmt::fmt yaml-
 target_link_libraries(calibrate_validate ${OpenCV_LIBS} fmt::fmt yaml-cpp tools io auto_aim)
 
 ##################tests##################
+if(BUILD_TESTING)
+  add_executable(armor_observation_test tests/armor_observation_test.cpp)
+  target_link_libraries(armor_observation_test PRIVATE ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools io)
+  add_test(NAME armor_observation COMMAND armor_observation_test)
+  set_tests_properties(armor_observation PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+endif()
+
 # add_executable(auto_aim_test tests/auto_aim_test.cpp)
 # add_executable(auto_buff_test tests/auto_buff_test.cpp)
 # add_executable(camera_detect_test tests/camera_detect_test.cpp)

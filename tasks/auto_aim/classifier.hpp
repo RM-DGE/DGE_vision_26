@@ -2,7 +2,6 @@
 #define AUTO_AIM__CLASSIFIER_HPP
 
 #include <opencv2/opencv.hpp>
-#include <openvino/openvino.hpp>
 #include <string>
 
 #include "armor.hpp"
@@ -14,14 +13,10 @@ class Classifier
 public:
   explicit Classifier(const std::string & config_path);
 
-  void classify(Armor & armor);
-
-  void ovclassify(Armor & armor);
+  void classify(Armor & armor, const cv::Mat & bgr_img);
 
 private:
   cv::dnn::Net net_;
-  ov::Core core_;
-  ov::CompiledModel compiled_model_;
 };
 
 }  // namespace auto_aim
