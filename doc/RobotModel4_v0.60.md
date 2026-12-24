@@ -1,6 +1,6 @@
 # RobotModel4_v0.60
 
-本文保留 v0.60 的历史设计记录。当前实现见 [RobotModel4_v0.62](RobotModel4_v0.62.md) 和 [EKF 技术文档第 5 节](EKF技术文档.md)。本页的窗口拟合、备用接管、health/reliable、0.5 s 计时及 `recovery:` 配置均已删除；下面的旧配置、文件表和验收目标不用于当前程序。复测以 [EKF 仿真测试指南](EKF仿真测试指南.md) 为准。
+本文保留 v0.60 的历史设计记录。当前实现见 [RobotModel4_v0.62](RobotModel4_v0.62.md) 和 [EKF 技术文档第 5 节](EKF技术文档.md)。本页的窗口拟合、备用接管、health/reliable、0.5 s 计时及 `recovery:` 配置均已删除；下面的旧配置、文件表和验收目标不用于当前程序。复测以 [EKF 仿真测试指南](https://github.com/RM-DGE/DGE_vision_26/blob/582a214c273bad888244ebdecf8bed47697e64f5/doc/EKF仿真测试指南.md) 为准。
 
 版本定位：把 4 板像素 EKF 从“能跑”推进到“观测可解释、失配可恢复、问题可回放”。本版不改变 11 维状态和像素观测的基本框架，重点是投影与雅可比一致、关联可判定、恢复按图像时间分级处理，以及诊断数据可离线复现。
 

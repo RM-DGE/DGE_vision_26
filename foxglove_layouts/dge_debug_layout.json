@@ -244,7 +244,7 @@
       "followingViewWidth": 10
     },
     "Plot!dge_ekf": {
-      "title": "EKF 验证（真值误差 / NIS / 收敛状态）",
+      "title": "EKF 估计与整板 NIS",
       "paths": [
         {
           "value": "/dge/debug.center_err",
@@ -277,34 +277,25 @@
           "timestampMethod": "receiveTime"
         },
         {
-          "value": "/dge/debug.nis",
+          "value": "/dge/debug.pixel_nis_max",
           "enabled": true,
           "color": "#f87171",
-          "timestampMethod": "receiveTime"
-        },
-        {
-          "value": "/dge/debug.nis_mean",
-          "enabled": true,
-          "color": "#22d3ee",
-          "timestampMethod": "receiveTime"
+          "timestampMethod": "receiveTime",
+          "label": "本帧最大 NIS"
         },
         {
           "value": "/dge/debug.nis_threshold",
           "enabled": true,
           "color": "#fbbf24",
-          "timestampMethod": "receiveTime"
+          "timestampMethod": "receiveTime",
+          "label": "整板 NIS 门限"
         },
         {
-          "value": "/dge/debug.nis_fail_rate",
+          "value": "/dge/debug.nis_active",
           "enabled": true,
           "color": "#a78bfa",
-          "timestampMethod": "receiveTime"
-        },
-        {
-          "value": "/dge/debug.residual_norm",
-          "enabled": true,
-          "color": "#34d399",
-          "timestampMethod": "receiveTime"
+          "timestampMethod": "receiveTime",
+          "label": "门控生效"
         }
       ],
       "showXAxisLabels": true,
@@ -318,31 +309,31 @@
       "followingViewWidth": 10
     },
     "Plot!dge_health": {
-      "title": "关联/恢复（anchor 误差 / 连续无更新 / 重初始化 / 初始化来源）",
+      "title": "整板关联与灯条计数",
       "paths": [
         {
-          "value": "/dge/debug.anchor_err_px",
+          "value": "/dge/debug.ambiguous",
           "enabled": true,
           "color": "#f97316",
           "timestampMethod": "receiveTime"
         },
         {
-          "value": "/dge/debug.ekf_no_update_frames",
+          "value": "/dge/debug.ekf_frame_rejected",
           "enabled": true,
           "color": "#ef4444",
           "timestampMethod": "receiveTime"
         },
         {
-          "value": "/dge/debug.ekf_reinits",
+          "value": "/dge/debug.ekf_frame_updates",
           "enabled": true,
           "color": "#a3e635",
           "timestampMethod": "receiveTime"
         },
         {
-          "value": "/dge/debug.ekf_init_source",
+          "value": "/dge/debug.last_id",
           "enabled": true,
           "timestampMethod": "receiveTime",
-          "label": "init_source (1=Solver,2=PnP)"
+          "label": "最近观测板编号"
         }
       ],
       "showXAxisLabels": true,

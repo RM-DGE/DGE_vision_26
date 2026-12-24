@@ -1,198 +1,62 @@
-# DGE_vision_26 的 ROS2 通信
+# 哨兵电控数据与 ROS 2 导航桥接
 
-本目录实现 DGE 自瞄与导航之间的 ROS2 通信。桥接层 `McuRosBridge` 已实现，
-但**当前调试分支没有把它接入 `sentry_DGE`**：`sentry_DGE` 只跑纯自瞄。
-通信链路用 `mcu_ros_delay_test` 单独验证。
-
-> 当前调试分支：`src/sentry_DGE.cpp` 里的 ROS 接入已暂时注释，纯自瞄链路
-> 不初始化 DDS。桥接代码仍保留在 `io/ros2/mcu_ros_bridge.*`，恢复方式见
-> `doc/RobotModel4_v0.40.md`。
-
-核心原则：
-
-- **串口只有一个 owner**：`io::CBoard` 继续独占 `/dev/ttyACM*`；ROS 桥接层只挂
-  观察者，不重复打开设备。
-- **云台内环不进 ROS**：`sentry_DGE` 默认仍然直接 `cboard.send(command)`；
-  `ros2.enable_remote_gimbal_cmd` 只用于验证 `/gimbal/cmd` 往返，默认关闭。
-- **IMU 带时间戳**：桥接层把 `steady_clock` 的接收时刻估算成 ROS system time，
-  导航端用 `header.stamp` 计算数据年龄，不要直接拿“最新值”当当前姿态。
-- **控制类 keep_last(1)**：导航信息、状态、目标都用 depth=1，避免旧消息排队。
+日常运行 `standard` 无需加载 ROS 2。只有编入桥接的 [sentry_DGE](../src/sentry_DGE.cpp) 会在启动时创建发布节点，导航可以随时启动或退出。
 
 ## 1. 数据流
 
 ```text
-                 ┌─────────────────────────────────────┐
-                 │ sentry_DGE                          │
-                 │                                     │
-  CBoard 串口 ──►│ 读线程解析 IMU/状态                 │
-                 │   └─ observer ──► McuRosBridge      │
-                 │        ├─ /mcu/imu   (sensor_msgs)  │
-                 │        └─ /mcu/status(sp_msgs)      │
-                 │                                     │
-                 │ /enemy_status  ◄── 导航             │
-                 │ /autoaim_target ◄── 导航            │
-                 │   └─ Decider 过滤/选目标            │
-                 │                                     │
-                 │ Aimer/Tracker/Shooter               │
-                 │   └─ cboard.send() ──► 云台/发射    │
-                 │                                     │
-                 │ /auto_aim_target_info ──► 导航      │
-                 └─────────────────────────────────────┘
-                              ▲
-                              │ ROS2 DDS
-                              ▼
-                 ┌─────────────────────────────────────┐
-                 │ Nav2 / 行为树 / dge_nav_bridge      │
-                 │ 订阅 /mcu/imu、/mcu/status          │
-                 │ 发布 /enemy_status、/autoaim_target │
-                 └─────────────────────────────────────┘
+电控 → 串口 → CBoard ┬→ 本地姿态缓存、状态 → 自瞄
+                     └→ 最新样本 → ROS 2 发布线程 → 导航
+
+电控 ← 同一串口 ← CBoard::send ← 自瞄主循环
 ```
 
-> 上面的数据流是“恢复 ROS 接入后”的目标结构。当前调试分支中
-> `sentry_DGE` 不会创建 `McuRosBridge`，所以 `/mcu/imu`、`/mcu/status` 没有发布者。
+[CBoard](../io/cboard.cpp) 独占串口，先更新本地数据。串口回调尝试复制一份最新样本给[桥接线程](../io/ros2/mcu_ros_bridge.cpp)。如果桥接正在取样，回调就放弃本次转发。DDS 初始化和发布在独立线程中完成，发布时已释放样本锁。
 
-如果以后需要导航也控制底盘，建议新增 `/chassis/cmd`，由下位机协议增加一个
-独立帧；不要和 `/gimbal/cmd` 共用一条语义不清的 `/cmd`。
+导航停读或 DDS 发布阻塞时，两个话题都可能晚到或跳帧。自瞄发指令无需等待导航。哨兵没有 ROS 控制订阅，也不订阅导航示例产生的 `/enemy_status` 和 `/autoaim_target`。请勿让第二个程序同时打开同一串口。
 
 ## 2. 话题
 
-| 方向 | 话题 | 类型 | QoS | 说明 |
-|---|---|---|---|---|
-| 自瞄 → 导航 | `/mcu/imu` | `sensor_msgs/Imu` | best_effort, depth 5 | 200 Hz 默认；测试可调到 1 kHz |
-| 自瞄 → 导航 | `/mcu/status` | `sp_msgs/McuStatus` | reliable, depth 1 | 弹速、模式、在线状态、IMU 年龄 |
-| 自瞄 → 导航 | `/auto_aim_target_pos` | `std_msgs/String` | reliable, depth 1 | 兼容旧接口，`x,y,z,id` |
-| 自瞄 → 导航 | `/auto_aim_target_info` | `sp_msgs/AutoAimTarget` | reliable, depth 1 | 推荐接口，带 header/速度/yaw |
-| 导航 → 自瞄 | `/enemy_status` | `sp_msgs/EnemyStatusMsg` | reliable, depth 1 | 无敌敌方 ID（1-based） |
-| 导航 → 自瞄 | `/autoaim_target` | `sp_msgs/AutoaimTargetMsg` | reliable, depth 1 | 优先目标 ID（1-based） |
-| 可选 | `/gimbal/cmd` | `sp_msgs/GimbalCmd` | best_effort, depth 1 | 仅 `enable_remote_gimbal_cmd=true` 时写串口 |
+默认值见 [sentry.yaml](../configs/sentry.yaml) 的 `ros2` 节。
 
-ID 约定：`ArmorName + 1`，`one=1 … sentry=6, outpost=7, base=8, not_armor=9`。
+| 话题 | 消息类型 | 频率与 QoS | 内容 |
+|---|---|---|---|
+| `/mcu/imu` | `sensor_msgs/msg/Imu` | 上限 200 Hz，best effort，深度 5 | 新姿态四元数，坐标系 `imu_link` |
+| `/mcu/status` | `sp_msgs/msg/McuStatus` | 20 Hz，reliable，深度 1 | 弹速、模式、射击模式、FT 角、在线标志和 IMU 年龄 |
 
-后续如果要改“导航 → 自瞄”的控制指令（增加模式、目标、开火权限，或新增
-`/nav/control` 话题），按 `doc/RobotModel4_v0.40.md` 的 §2.5 操作即可。
+- `header.stamp` 对应主机收到电控帧的时刻。IMU 只在收到新样本时发布，角速度和线加速度的协方差首项为 -1。当前没有里程计或底盘雷达数据输出。
+- 第一帧状态到达前不发布状态。此后重发最近状态时保留原时间戳，状态帧间隔达到 200 ms 时 `online=false`。该标志仅反映状态帧。导航还需检查时间戳和 `imu_age_ms`，未收到过 IMU 时后者为 `1e9`。
+- 桥接未编入、配置错误或发布线程退出时，导航收不到新数据。运行日志中的 `[ROS2] MCU -> navigation` 表明两个发布者已经创建。
 
 ## 3. 编译
 
-ROS2 Humble 的 `rosidl` 无法处理包含中文的路径，所以先复制到 ASCII 路径：
+在 Ubuntu 22.04 或 WSL 的 Bash 终端从项目根目录运行。脚本使用本机 ROS 2 Humble 和 colcon，将消息包编译在 `~/dge_vision_ros2_ws`。
 
 ```bash
-cd /home/hhh/桌面/DGE_vision_26
-./ros2_ws/build.sh
+bash ros2_ws/build.sh
 source ~/dge_vision_ros2_ws/install/setup.bash
+cmake -S . -B build/ros -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build/ros --parallel 4 --target sentry_DGE mcu_ros_delay_test
 ```
 
-然后编译 DGE：
+确认 CMake 输出 `ROS2 found: building io_ros2 bridge`。如果找不到依赖，仍能编译不带桥接的哨兵程序。运行带桥接的程序前也要加载消息工作区。DGE 和 SP25 都定义了 `sp_msgs`，同一终端只加载当前工程的工作区。
+
+## 4. 无硬件回环
+
+在本机启动模拟电控，使用同一份哨兵配置和同一套桥接实现。测试不打开串口，不发送控制指令。
 
 ```bash
-cmake -B build -S .
-cmake --build build --target sentry_DGE -j
-```
-
-如果 `cmake` 输出 `ROS2/sp_msgs not found`，说明没有 source
-`~/dge_vision_ros2_ws/install/setup.bash`。此时 `sentry_DGE` 照常编译，
-`mcu_ros_delay_test` 不会生成。
-
-> 注意：DGE 的 `sp_msgs` 与 sp25 的 `sp_msgs` 同名。不要同时 source
-> `~/sp_vision_ros2_ws` 和 `~/dge_vision_ros2_ws`，否则后 source 的会覆盖前者。
-> 只跑 DGE 时用 `~/dge_vision_ros2_ws` 即可。
-
-## 4. 运行
-
-```bash
-source /opt/ros/humble/setup.bash
 source ~/dge_vision_ros2_ws/install/setup.bash
-
-# 自瞄（真机；当前版本不发布 ROS 话题）
-./build/sentry_DGE configs/sentry.yaml
-
-# 只测串口 <-> ROS 桥接（真机）
-./build/mcu_ros_delay_test -c=configs/sentry.yaml -d=10 -r=100 -m=real
-
-# 导航侧参考节点（没有完整 Nav2 时联调用）
-ros2 run dge_nav_bridge nav_bridge --ros-args \
-    -p enemy_ids:="2,5" -p target_ids:="1,3"
+export ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=73
+./build/ros/mcu_ros_delay_test -m=loopback -c=configs/sentry.yaml -d=10 -r=1000
 ```
 
-检查数据：
+`-d` 指定测试秒数，`-r` 指定模拟 IMU 的输入频率。测试报告两路消息从样本接收到订阅回调的延迟，包括等待定频发布的时间。两路都有数据且最终状态在线时返回 0。另一个终端可以使用同一工作区和本地域旁听。
 
 ```bash
-ros2 topic hz /mcu/imu
-ros2 topic echo /mcu/status
-ros2 topic echo /auto_aim_target_info
+source ~/dge_vision_ros2_ws/install/setup.bash
+export ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=73
+ros2 topic echo /mcu/status --once
 ```
 
-## 5. 延时测试
-
-`tests/mcu_ros_delay_test.cpp` 参考 `detector_video_test.cpp` 的命令行结构，
-不需要相机/串口即可跑完整链路：
-
-```bash
-cmake --build build --target mcu_ros_delay_test -j
-./build/mcu_ros_delay_test -c=configs/sentry.yaml -d=10 -r=100 -m=loopback
-```
-
-输出示例（本机 loopback，1 kHz IMU、100 Hz 指令、50 Hz 状态）：
-
-```text
-[delay] imu uplink           n=  5001  p50=   0.030 ms  p90=   0.081 ms  p99=   0.167 ms
-[delay] status uplink        n=   250  p50=  12.9–15.8 ms  p90=  13.0–15.9 ms  p99=  13.1–16.0 ms
-[delay] target uplink        n=    50  p50=   0.024 ms  p90=   0.068 ms  p99=   0.099 ms
-[delay] nav -> autoaim       n=    50  p50=   0.055 ms  p90=   0.103 ms  p99=   0.128 ms
-[delay] cmd publish->send    n=   500  p50=   0.110 ms  p90=   0.183 ms  p99=   0.349 ms
-[stats] cmd_rx=500 cmd_sent=500 cmd_drop=0 drop_rate=0.000%
-```
-
-`status` 的十几毫秒不是 DDS 慢，而是 loopback 的 FakeBoard 状态源只有 50 Hz，
-固定频率发布时取到的最新样本本身就有 0–20 ms 的年龄。真机状态源约 175 Hz，
-发布 50 Hz 时最新样本最多只旧 5.7 ms，实测 p50≈3 ms。
-
-数据年龄和更新间隔要分开看：20 Hz 发布时更新间隔是 50 ms，但每个样本的
-`header.stamp` 仍然只旧约 3 ms。
-
-这些数字只包含 **ROS2 DDS + 桥接层回调**，不包含：
-
-- 串口实际收发时间（约 0.5–2 ms，取决于波特率和帧长）；
-- 下位机控制周期和云台机械响应；
-- 图像采集、YOLO 推理、Tracker/Aimer 计算。
-
-真机串口模式：
-
-```bash
-./build/mcu_ros_delay_test -c=configs/sentry.yaml -m=real -d=10
-```
-
-没有 MCU 时只能验证“发布 → 桥接回调 → `CBoard::send()` 入队”这一跳；
-`CBoard::send()` 只是把数据放进串口写线程队列，真正写入串口还会多约 1 ms。
-
-## 6. 延时预算
-
-按 14 rad/s 小陀螺估算：
-
-- 1 ms ≈ 0.8°；
-- 3 m 处小装甲半角约 1.29°；
-- 5 m 处小装甲半角约 0.77°。
-
-因此：
-
-- ROS 本机小消息 0.1–0.5 ms 可以接受，但必须计入 `Aimer` 的
-  `high_speed_delay_time` / `low_speed_delay_time`；
-- 串口 + 下位机控制约 1–3 ms，是主要固定延时；
-- 真正不能接受的是**抖动**和**旧指令排队**，所以：
-  - QoS `keep_last(1)`；
-  - 桥接层拒绝超过 `max_cmd_age_ms` 的指令；
-  - IMU 用时间戳插值，不直接用最新值；
-  - 下位机做超时保护，导航 200 ms 没新指令就减速/停车。
-
-如果实测 p99 抖动大，优先把云台火控放到下位机（参考辽宁 COD 的方案），
-视觉只发带时间戳的 yaw/pitch 和目标角速度。
-
-## 7. 已知限制
-
-- 当前串口协议只有 IMU 四元数和状态帧，没有角速度、线加速度、里程计；
-  `/mcu/imu` 的 `angular_velocity` / `linear_acceleration` 按 REP-145 置为
-  “未知”（协方差 -1），导航不要依赖这两项。
-- 没有 `/mcu/odom`。导航的轮式里程计应由底盘 MCU 另发，或扩展串口协议。
-- `0x5A` 雷达包目前被 `SerialPortMultithread` 丢弃；如果导航需要这路数据，
-  应新增一个观察者/话题，而不是让导航直接读串口。
-- `dge_nav_bridge` 只是联调参考，真实导航应把 `enemy_ids` / `target_ids`
-  换成行为树输出。
+`-m=real` 会独占配置中的真实串口，只读电控数据。哨兵运行期间，导航直接订阅话题即可，无需另起测试程序。

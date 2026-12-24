@@ -1,6 +1,6 @@
 # 湖北第二师范学院潜云DGE战队26赛季自瞄算法仓库
 
-当前火控版本 v0.71 接入 RMCS 锯齿波跟踪窗口、三模式状态管理和真实板双轴发弹检查。配置迁移与验收范围见 [v0.71 版本说明](doc/RobotModel4_v0.71.md)，调试时重新导入 [云台跟踪布局](foxglove_layouts/gimbal_tracking_layout.json)。
+**v0.82 四板像素 EKF**。跟踪器按整板关联，逐板计算 NIS，将本帧通过的观测合并更新。详见 [版本说明与离线回放](doc/RobotModel4_v0.82.md) 和 [Foxglove 布局](foxglove_layouts/README.md)。
 
 ## 说明
 - 完全参考同济大学SuperPower战队25赛季自瞄算法开源设计。
@@ -20,17 +20,9 @@
 
 *为实现哨兵“追击”功能，本项目预留了与导航通信的ROS接口。
 
-> **ROS2 串口/导航桥接（本仓库新增）**
+> **ROS 2 串口与导航桥接**
 >
-> `io/ros2/mcu_ros_bridge.*` 在 CBoard 读线程上挂观察者，把 IMU/状态发布为
-> `/mcu/imu`、`/mcu/status`，并订阅导航的 `/enemy_status`、`/autoaim_target`。
-> 串口仍由 CBoard 独占；云台指令默认仍直接 `cboard.send()`，不绕 ROS。
-> 当前调试分支已暂时从 `sentry_DGE.cpp` 移除 ROS 接入，桥接层代码保留。
-> 编译、话题、延时测试和限制见 [`ros2_ws/README.md`](ros2_ws/README.md)；
-> 版本改动与时间戳口径见 [`doc/RobotModel4_v0.40.md`](doc/RobotModel4_v0.40.md)。
->
-> 延时测试：`./build/mcu_ros_delay_test -c=configs/sentry.yaml -d=10 -r=100`。
-
+> 日常使用的 `standard` 不依赖 ROS 2。编译时找到 ROS 2 和 `sp_msgs` 后，`sentry_DGE` 会把电控姿态和状态单向转发给导航。自瞄直接通过同一个 `CBoard` 发送控制指令。编译、话题和本机回环见 [ROS 2 说明](ros2_ws/README.md)。
 
 ## 1 功能介绍
 自瞄的定义和意义。我们对自瞄的定义为“针对移动装甲板目标的自动瞄准和自动火控软件”。当操作手切换成自瞄模式后，自瞄会接管云台的控制权，通过对敌方运动轨迹的预测和弹道解算，控制云台进行追踪；同时，自瞄还会接管发射机构的控制权，判断开火时机。自瞄的意义在于提高我方作战能力，实现短击杀时间、高命中率的作战效果。 
@@ -160,8 +152,11 @@ IMU型号：使用C板内置BMI088作为IMU\
     ./build/standard
     ```
 
-   当前 CMake 默认生成 `standard` 。 `auto_aim_debug_mpc`、`auto_aim_test` 已在
-   `CMakeLists.txt` 中注释，不属于当前默认构建目标。
+   正式入口为 `standard` 和 `sentry_DGE`。MPC 调试和离线视频回放按需构建。
+
+   ```bash
+   cmake --build build --target auto_aim_debug_mpc auto_aim_test
+   ```
 
    **Daedalus 仿真 + Foxglove 3D 可视化**（查看检测 / 跟踪 / 预测 / 瞄准）：
 
@@ -172,14 +167,15 @@ IMU型号：使用C板内置BMI088作为IMU\
 
    程序内置 Foxglove WebSocket 服务器（`ws://<本机IP>:8765`）。Foxglove Studio →
    Open connection → Foxglove WebSocket → 连接后导入
-   `foxglove_layouts/dge_3d_layout.json` 即可看到 3D 场景。
+   `foxglove_layouts/dge_debug_layout.json` 即可看到 3D 场景。
    发布的 3D 话题、坐标系与布局说明见 `foxglove_layouts/README.md`。
 
-   **标定与 EKF 调试：**
+   **标定与 EKF 调试**
 
-   - 标定教程（棋盘格 + 机械测量，参考 QD_Vision2026 的外参/自动 pitch 方法）：[`doc/标定程序.md`](doc/标定程序.md)
-   - EKF 可视化（协方差、NIS、真值误差、调参流程）：[`doc/EKF调试.md`](doc/EKF调试.md)
-   - 融合说明（同济 × rmcs 改了哪些东西）：[`doc/融合说明.md`](doc/融合说明.md)
+   - [手眼标定](doc/手眼标定技术文档.md)
+   - [四板像素 EKF](doc/RobotModel4_v0.82.md)
+   - [图像与 IMU 时间同步](doc/IMU与相机时间同步技术文档.md)
+   - [Foxglove 调试布局](foxglove_layouts/README.md)
 
    标定快捷命令：
 
@@ -289,69 +285,28 @@ IMU型号：使用C板内置BMI088作为IMU\
 图3.2 软件架构
 
 ### 3.5 文件结构
-```
-sp_vision_25
-├── assets         // 包含demo素材、网络权重等
-│   └── ...
-├── calibration    // 标定相关程序
-│   ├── calibrate_camera.cpp             // 相机内参标定程序
-│   ├── calibrate_handeye.cpp            // 手眼标定程序
-│   ├── calibrate_robotworld_handeye.cpp // 手眼标定程序（同时计算标定板位置）
-│   ├── calibrate_validate.cpp           // 外参验收（世界系板位姿重复性）
-│   └── capture.cpp                      // 相机标定数据采集程序
-├── CMakeLists.txt // CMake配置文件
-├── configs        // 每台机器人的YAML配置文件
-│   └── ...
-├── doc            // 标定 / EKF 调试 / 融合说明
-│   ├── 标定程序.md
-│   ├── EKF调试.md
-│   └── 融合说明.md
-├── io             // 硬件抽象层，见3.4软件架构
-│   └── ...
-├── src            // 应用层，见3.4软件架构
-│   └── ...
-├── tasks          // 功能层，见3.4软件架构
-│   ├── auto_aim       // 自瞄相关算法实现
-│   │   └── ...
-│   ├── auto_buff      // 打符相关算法实现
-│   │   └── ...
-│   └── omniperception // 全向感知相关算法实现
-│   │   └── ...
-├── tests
-│   ├── auto_aim_test.cpp         // 自瞄录制视频测试程序
-│   ├── auto_buff_test.cpp        // 打符录制视频测试程序
-│   ├── camera_detect_test.cpp    // 识别器测试程序（工业相机）
-│   ├── camera_test.cpp           // 相机测试程序
-│   ├── camera_thread_test.cpp    // 相机线程测试程序
-│   ├── cboard_serial_test.cpp    // C板测试程序
-│   ├── detector_video_test.cpp   // 识别器测试程序（视频）
-│   ├── dm_test.cpp               // 达妙IMU测试程序
-│   ├── fire_test.cpp             // 开火测试程序
-│   ├── gimbal_response_test.cpp  // 云台响应测试程序
-│   ├── gimbal_test.cpp           // 云台通信测试程序
-│   ├── handeye_test.cpp          // 手眼标定测试程序
-│   ├── minimum_vision_system.cpp // 最小视觉系统测试程序
-|   |—— observation_test.cpp      // 验证相机标定和测距精度
-│   ├── planner_test_offline.cpp  // 规划器测试程序（离线）
-│   ├── planner_test.cpp          // 规划器测试程序（实车）
-│   ├── publish_test.cpp          // ROS发送测试程序
-│   ├── subscribe_test.cpp        // ROS接收测试程序
-│   ├── topic_loop_test.cpp       // ROS话题循环测试程序
-│   └── ...
-└── tools          // 工具层，见3.4软件架构
-    ├── crc.hpp                    // CRC校验
-    ├── exiter.hpp                 // 退出检测
-    ├── img_tools.hpp              // 图像处理工具
-    ├── logger.hpp                 // 日志记录器
-    ├── math_tools.hpp             // 数学工具
-    ├── plotter.hpp                // 曲线图绘制工具
-    ├── recorder.hpp               // 视频录制器
-    ├── thread_safe_queue.hpp      // 线程安全队列
-    ├── trajectory.hpp             // 弹道解算
-    ├── yaml.hpp                   // YAML配置文件解析器
-    └── ...
-```    
 
+```text
+hhh
+├── assets/                       检测与分类模型
+├── calibration/                  内外参标定、时间同步采集
+├── configs/                      相机、检测器、跟踪器及下位机配置
+├── doc/                          版本说明和调试文档
+├── foxglove_layouts/             可视化布局
+├── io/                           相机、下位机、仿真及 ROS 2 桥接
+├── ros2_ws/                      ROS 2 消息与导航示例
+├── src/                          standard 和 sentry_DGE 主程序
+├── tasks/
+│   ├── auto_aim/
+│   │   ├── yolos/                模型解码
+│   │   ├── rmcs_ekf/             四板模型、投影与整板关联
+│   │   ├── solver.cpp            相机位姿与建轨
+│   │   ├── tracker.cpp           目标管理
+│   │   └── target.cpp            目标快照与外推
+│   └── omniperception/           哨兵侧相机感知
+├── tests/                        离线测试与设备测试
+└── tools/                        记录、回放、时间同步与可视化
+```
 
 ## 4 轨迹视角下的自瞄理论
 ### 4.1 引言

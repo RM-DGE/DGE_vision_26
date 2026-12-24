@@ -1,6 +1,6 @@
 # RobotModel4_v0.61：修复单板跟随
 
-> **历史版本说明**：本页保留 v0.61 发布时的算法与验证结果。当前 [v0.62](RobotModel4_v0.62.md) 已删除恢复管理器，改由 Tracker 管理确认和暂丢；旧健康、候选、接管与 lost_s 说明不再用于当前程序。11 月 14 日的过渡方案和 11 月 15 日的修正证据保留在 [复测指南](EKF仿真测试指南.md) 第 6.9、6.10 节。
+> **历史版本说明**：本页保留 v0.61 发布时的算法与验证结果。当前 [v0.62](RobotModel4_v0.62.md) 已删除恢复管理器，改由 Tracker 管理确认和暂丢；旧健康、候选、接管与 lost_s 说明不再用于当前程序。11 月 14 日的过渡方案和 11 月 15 日的修正证据保留在 [复测指南](https://github.com/RM-DGE/DGE_vision_26/blob/582a214c273bad888244ebdecf8bed47697e64f5/doc/EKF仿真测试指南.md) 第 6.9、6.10 节。
 
 本版解决旋转目标的瞄准点长期固定跟随模型 0 号板，以及第二组板几何难以进入学习的问题。沿用 v0.60 的 11 维状态、像素观测、CWNA 和恢复框架。
 
@@ -21,7 +21,7 @@
 
 修改集中在 `tasks/auto_aim/aimer.*`、`armor.hpp`、`target.hpp`、`rmcs_ekf/`，以及 `tools/ekf_record.hpp`、`tools/ekf_replay.cpp`、`tools/Foxglove/foxglove.cpp`、CMake 和上述配置。新增一个算法检查源文件 `tests/ekf_algorithm_test.cpp`，不需要硬件或仿真器；不另建带版本后缀的程序。
 
-正常程序仍按原流程编译。算法复测的命令、原始记录路径要求和通过条件见 [复测指南](EKF仿真测试指南.md)第 0 节。几何 P、候选门限和选板公式见 [EKF 技术文档](EKF技术文档.md)第 5 节。v0.60 文档保留作历史记录。
+正常程序仍按原流程编译。算法复测的命令、原始记录路径要求和通过条件见 [复测指南](https://github.com/RM-DGE/DGE_vision_26/blob/582a214c273bad888244ebdecf8bed47697e64f5/doc/EKF仿真测试指南.md)第 0 节。几何 P、候选门限和选板公式见 [EKF 技术文档](EKF技术文档.md)第 5 节。v0.60 文档保留作历史记录。
 
 ## 已有数据验证
 
