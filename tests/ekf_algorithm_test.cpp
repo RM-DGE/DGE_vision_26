@@ -2,6 +2,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -313,7 +314,6 @@ void aim_switching(const std::string & config)
       const auto t = base.at(.01 * i);
       const auto cmd = aimer.aim({t}, t.time(), 24.5, false);
       if (!cmd.control) continue;
-      if (aimer.fire_plan().mode != auto_aim::FireMode::track) continue;
       const auto aim = aimer.debug_aim_point.xyza;
       const double hit_dt = aimer.fire_plan().control_hit_dt;
       const auto plates = t.at(hit_dt).full();
@@ -335,127 +335,160 @@ void aim_switching(const std::string & config)
     require(!aimer.debug_aim_point.valid, "empty target must clear stale aim marker");
   }
 }
-auto_aim::FirePlan fire_fixture(const io::Command & command, const auto_aim::AimPoint & point)
+void shooter_yaw_logic(const std::string & config)
 {
-  auto_aim::FirePlan plan;
-  plan.valid = true;
-  plan.mode = auto_aim::FireMode::track;
-  plan.control_point = point;
-  plan.candidates.push_back({point, command.yaw, command.pitch, 0.});
-  return plan;
-}
-void shooter_pitch_window(const std::string & config)
-{
-  auto_aim::AimPoint point;
-  auto_aim::Shooter shooter(config);
-  const io::Command command{true, false, 0., -.15};
-  point = {true, {2.25, 0., .3, 0.}, 0};
+  const auto yaml = YAML::LoadFile(config);
+  const double near_tol = yaml["first_tolerance"].as<double>() / 57.3;
+  const double far_tol = yaml["second_tolerance"].as<double>() / 57.3;
+  const double judge_distance = yaml["judge_distance"].as<double>();
+  const double near_x = std::max(.5, judge_distance - .5);
+  const double far_x = judge_distance + 1.0;
 
-  require(
-    !shooter.shoot(command, fire_fixture(command, point), {0., -.12, 0.}),
-    "yaw aligned but pitch outside the window must inhibit firing");
-  require(
-    !shooter.shoot(command, fire_fixture(command, point), {0., -.18, 0.}),
-    "pitch outside the opposite edge must inhibit firing");
-  require(
-    shooter.shoot(command, fire_fixture(command, point), {0., -.16, 0.}),
-    "both angles inside the window must allow firing");
-  require(
-    !shooter.shoot(command, fire_fixture(command, point), {.10, -.15, 0.}),
-    "pitch alignment must not bypass the yaw window");
+  {
+    auto_aim::Aimer aimer(config);
+    auto_aim::Shooter shooter(config);
+    const auto target = auto_aim::Target::synthetic(near_x, 0.0, .25, .08);
+    const auto command = aimer.aim({target}, target.time(), 24.5, false);
+    require(command.control && aimer.debug_aim_point.valid, "fixture creates a valid near aim");
+    require(
+      shooter.shoot(command, aimer, {target}, {command.yaw, 99.0, -99.0}),
+      "firing depends on yaw only, not pitch");
+    require(
+      shooter.shoot(command, aimer, {target}, {command.yaw + .75 * near_tol, command.pitch, 0.0}),
+      "near yaw error inside tolerance must allow firing");
+    require(
+      !shooter.shoot(command, aimer, {target}, {command.yaw + 1.25 * near_tol, command.pitch, 0.0}),
+      "near yaw error outside tolerance must inhibit firing");
+    require(
+      std::string(shooter.diagnostics().reason) == "yaw_error",
+      "yaw rejection must report its reason");
+  }
 
-  point.xyza.x() = 4.;
-  require(
-    !shooter.shoot(command, fire_fixture(command, point), {0., -.162, 0.}),
-    "the same offset must be rejected by a narrower pitch window at longer range");
-  point.xyza.x() = 10.;
-  require(
-    shooter.shoot(command, fire_fixture(command, point), {0., -.156, 0.}),
-    "far pitch tolerance must retain the five-meter angular window");
+  {
+    auto_aim::Aimer aimer(config);
+    auto_aim::Shooter shooter(config);
+    const auto target = auto_aim::Target::synthetic(far_x, 0.0, .25, .08);
+    const auto command = aimer.aim({target}, target.time(), 24.5, false);
+    require(command.control && aimer.debug_aim_point.valid, "fixture creates a valid far aim");
+    require(
+      shooter.shoot(command, aimer, {target}, {command.yaw, command.pitch, 0.0}),
+      "aligned far target must allow firing");
+    require(
+      !shooter.shoot(command, aimer, {target}, {command.yaw + 1.25 * far_tol, command.pitch, 0.0}),
+      "far target must use the narrower second tolerance");
+    require(
+      std::abs(shooter.diagnostics().yaw_window - far_tol) < 1e-9,
+      "far diagnostics must expose the active tolerance");
+  }
 
-  auto_aim::Shooter spinning_shooter(config);
-  const io::Command spinning_command{true, false, .20, -.15};
-  point.xyza.x() = 2.25;
-  require(
-    !spinning_shooter.shoot(
-      spinning_command, fire_fixture(spinning_command, point), {.20, -.12, 0.}),
-    "the spin branch must also require pitch alignment");
-}
-void shooter_geometry(const std::string & config)
-{
-  auto_aim::AimPoint point;
-  const io::Command command{true, false, 0., -.15};
-  point = {true, {4., 0., .3, 0.}, 0};
-  auto_aim::Shooter shooter(config);
-  require(
-    !shooter.shoot(command, fire_fixture(command, point), {.03, -.15, 0.}),
-    "yaw outside physical plate width must be rejected");
-  require(
-    !shooter.shoot(command, fire_fixture(command, point), {.03, -.15, 0.}),
-    "rotation must not widen the physical window");
-  require(
-    shooter.shoot(command, fire_fixture(command, point), {.01, -.15, 0.}),
-    "front-facing plate accepts an interior ray");
-  point.xyza.w() = 70. / 57.3;
-  require(
-    shooter.shoot(command, fire_fixture(command, point), {0., -.156, 0.}),
-    "horizontal plate rotation must not shrink the pitch tolerance");
-  require(
-    !shooter.shoot(command, fire_fixture(command, point), {.01, -.15, 0.}),
-    "oblique plate narrows yaw window");
-  point.xyza = {-4., 0., .3, M_PI};
-  const io::Command wrapped{true, false, M_PI - .002, -.15};
-  require(
-    shooter.shoot(wrapped, fire_fixture(wrapped, point), {-M_PI + .002, -.15, 0.}),
-    "a wrapped yaw and command change must not veto an aligned ray");
-  point.xyza = {4., 0., .3, M_PI};
-  require(
-    !shooter.shoot(command, fire_fixture(command, point), {0., -.15, 0.}),
-    "rear-facing plate must not authorize firing");
-}
-void shooter_attitude_time(const std::string & config)
-{
-  auto_aim::AimPoint point;
-  auto_aim::Solver solver(config);
-  auto_aim::Shooter shooter(config);
-  point = {true, {4., 0., 0., 0.}, 0};
-  const io::Command cmd{true, false, 0., 0.};
-  tools::time_sync::ImuQuery sample;
-  sample.status = tools::time_sync::ImuQueryStatus::ok;
-  sample.left_time = sample.right_time = std::chrono::steady_clock::now();
-  require(
-    shooter.shoot(cmd, fire_fixture(cmd, point), sample, solver),
-    "fresh aligned IMU permits firing");
-  sample.q.coeffs().setZero();
-  require(
-    !shooter.shoot(cmd, fire_fixture(cmd, point), sample, solver),
-    "invalid quaternion must reject firing");
-  sample.q = Eigen::Quaterniond::Identity();
-  sample.left_time -= std::chrono::milliseconds(1);
-  require(
-    !shooter.shoot(cmd, fire_fixture(cmd, point), sample, solver),
-    "interpolation must not masquerade as a latest sample");
-  sample.left_time = sample.right_time = std::chrono::steady_clock::now() - std::chrono::seconds(1);
-  require(
-    !shooter.shoot(cmd, fire_fixture(cmd, point), sample, solver),
-    "stale aligned IMU must reject firing");
-  sample.left_time = sample.right_time = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-  require(
-    !shooter.shoot(cmd, fire_fixture(cmd, point), sample, solver),
-    "future IMU timestamp must reject firing");
-  sample = {};
-  require(
-    !shooter.shoot(cmd, fire_fixture(cmd, point), sample, solver),
-    "missing IMU must reject firing");
-  const auto before = solver.R_gimbal2world();
-  sample.status = tools::time_sync::ImuQueryStatus::ok;
-  sample.left_time = sample.right_time = std::chrono::steady_clock::now();
-  sample.q = Eigen::Quaterniond(Eigen::AngleAxisd(.4, Eigen::Vector3d::UnitZ()));
-  require(
-    !shooter.shoot(cmd, fire_fixture(cmd, point), sample, solver),
-    "new misaligned IMU overrides old aligned pose");
-  require(
-    solver.R_gimbal2world().isApprox(before), "fire check must preserve exposure-time solver pose");
+  {
+    auto_aim::Aimer aimer(config);
+    auto_aim::Shooter shooter(config);
+    const auto target = auto_aim::Target::synthetic(near_x, 0.0, .25, .08);
+    const auto command = aimer.aim({target}, target.time(), 24.5, false);
+    require(command.control && aimer.debug_aim_point.valid, "fixture creates a valid jump aim");
+    require(
+      shooter.shoot(command, aimer, {target}, {command.yaw, command.pitch, 0.0}),
+      "first aligned command must allow firing");
+    auto jump_in = command;
+    jump_in.yaw += 1.5 * near_tol;
+    require(
+      shooter.shoot(jump_in, aimer, {target}, {jump_in.yaw, jump_in.pitch, 0.0}),
+      "normal command change below two tolerances must allow firing");
+    auto jump_out = jump_in;
+    jump_out.yaw += 2.5 * near_tol;
+    require(
+      !shooter.shoot(jump_out, aimer, {target}, {jump_out.yaw, jump_out.pitch, 0.0}),
+      "normal command jump above two tolerances must inhibit firing");
+    require(
+      std::string(shooter.diagnostics().reason) == "command_jump",
+      "normal command jump must report its reason");
+  }
+
+  {
+    auto_aim::Aimer aimer(config);
+    auto_aim::Shooter shooter(config);
+    const auto target = auto_aim::Target::synthetic(far_x, 4.0, .25, .08);
+    const auto command = aimer.aim({target}, target.time(), 24.5, false);
+    require(command.control && aimer.debug_aim_point.valid, "fixture creates a valid spin aim");
+    require(
+      shooter.shoot(command, aimer, {target}, {command.yaw, command.pitch, 0.0}),
+      "aligned spin target must allow firing");
+    require(
+      shooter.shoot(command, aimer, {target}, {command.yaw + 1.5 * far_tol, command.pitch, 0.0}),
+      "spin mode must double the base tolerance");
+    require(
+      !shooter.shoot(command, aimer, {target}, {command.yaw - 2.25 * far_tol, command.pitch, 0.0}),
+      "spin mode must keep the doubled tolerance as its yaw bound");
+  }
+
+  {
+    auto_aim::Aimer aimer(config);
+    const auto target = auto_aim::Target::synthetic(far_x, 4.0, .25, .08);
+    const auto command = aimer.aim({target}, target.time(), 24.5, false);
+    require(command.control && aimer.debug_aim_point.valid, "fixture creates a spin jump aim");
+
+    auto_aim::Shooter allowed_shooter(config);
+    require(
+      allowed_shooter.shoot(command, aimer, {target}, {command.yaw, command.pitch, 0.0}),
+      "aligned spin command must prime the jump check");
+    auto small_jump = command;
+    small_jump.yaw += 17.0 / 57.3;
+    require(
+      allowed_shooter.shoot(small_jump, aimer, {target}, {small_jump.yaw, small_jump.pitch, 0.0}),
+      "spin command jump below 18 degrees must allow firing");
+
+    auto_aim::Shooter blocked_shooter(config);
+    require(
+      blocked_shooter.shoot(command, aimer, {target}, {command.yaw, command.pitch, 0.0}),
+      "aligned spin command must prime the blocked jump check");
+    auto large_jump = command;
+    large_jump.yaw += 19.0 / 57.3;
+    require(
+      !blocked_shooter.shoot(large_jump, aimer, {target}, {large_jump.yaw, large_jump.pitch, 0.0}),
+      "spin command jump at or above 18 degrees must inhibit firing");
+    require(
+      std::string(blocked_shooter.diagnostics().reason) == "command_jump",
+      "spin command jump must report its reason");
+  }
+
+  {
+    auto_aim::Aimer aimer(config);
+    auto_aim::Shooter shooter(config);
+    const auto target = auto_aim::Target::synthetic(-far_x, 0.0, .25, .08);
+    const auto command = aimer.aim({target}, target.time(), 24.5, false);
+    require(command.control && aimer.debug_aim_point.valid, "fixture creates a wrapped aim");
+    require(
+      !shooter.shoot(command, aimer, {target}, {command.yaw, command.pitch, 0.0}),
+      "the first command after a large bearing jump is inhibited");
+    auto wrapped = command;
+    wrapped.yaw -= 2.0 * CV_PI;
+    require(
+      shooter.shoot(wrapped, aimer, {target}, {wrapped.yaw, wrapped.pitch, 0.0}),
+      "wrapped yaw and command change must not veto an aligned shot");
+  }
+
+  {
+    auto_aim::Aimer aimer(config);
+    auto_aim::Shooter shooter(config);
+    const auto target = auto_aim::Target::synthetic(near_x, 0.0, .25, .08);
+    const io::Command command{true, false, 0.0, 0.0};
+    require(
+      !shooter.shoot(command, aimer, {target}, {0.0, 0.0, 0.0}),
+      "missing valid aim must inhibit firing");
+    require(
+      std::string(shooter.diagnostics().reason) == "disabled_or_invalid_plan",
+      "invalid plan must report its reason");
+    const auto aim = aimer.aim({target}, target.time(), 24.5, false);
+    require(
+      aim.control && aimer.debug_aim_point.valid, "fixture creates a valid invalid-check aim");
+    require(
+      !shooter.shoot(command, aimer, {}, {0.0, 0.0, 0.0}), "empty targets must inhibit firing");
+    require(
+      !shooter.shoot(
+        io::Command{false, false, aim.yaw, aim.pitch}, aimer, {target}, {aim.yaw, aim.pitch, 0.0}),
+      "disabled control must inhibit firing");
+  }
 }
 std::string tracker_config(
   const std::string & base, int confirmations, int missing, bool nis_case = false)
@@ -713,7 +746,8 @@ void nis_rejection_and_divergence(const std::string & config)
   one_bad_edge.points[1].x += 20;
   one_bad_edge.points[2].x += 20;
   one_bad_edge.update_geometry();
-  partial.step({one_bad_edge});
+  const auto rejected = partial.step({one_bad_edge});
+  require(!rejected.empty(), "rejected observation preserves target tracking state");
   const auto & edge = partial.tracker.frame().update;
   require(
     edge.accepted() == 0 && edge.rejected() == 2 && partial.tracker.state() == "temp_lost",
@@ -858,9 +892,7 @@ int main(int argc, char ** argv)
   run("visibility limit", visibility_limit);
   run("pixel-only tracking", [&] { tracking_pixels(config); });
   run("ignored frame", [&] { ignored_frame(config); });
-  run("shooter pitch window", [&] { shooter_pitch_window(config); });
-  run("shooter geometry", [&] { shooter_geometry(config); });
-  run("shooter attitude time", [&] { shooter_attitude_time(config); });
+  run("shooter yaw logic", [&] { shooter_yaw_logic(config); });
   run("frame allowance 2", [&] { target_lifecycle(config, 2, 10, false); });
   run("frame allowance 15", [&] { target_lifecycle(config, 15, 10, false); });
   run("frame allowance 15 at 50 FPS / omni", [&] { target_lifecycle(config, 15, 20, true); });

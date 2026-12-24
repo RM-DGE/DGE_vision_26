@@ -3,11 +3,11 @@
  * @brief CBoard 双向串口测试：PC -> CBoard 控制帧，CBoard -> PC IMU/状态帧。
  *
  * 这个程序只做“串口通不通”的检查，不做 IMU 时间对齐、不做视觉：
- *   - TX：按 --tx_hz 周期发送 0xCC 控制帧（control/shoot/yaw/pitch + 0xEE）；
+ *   - TX：按 --tx_hz 周期发送 0xCC 控制帧（control/shoot/yaw/pitch + 双轴速度及加速度 + 0xEE）；
  *   - RX：用 CBoard 的 observer 统计 0xAA IMU 帧和 0xBB 状态帧；
  *   - 每秒打印一次 TX/RX 计数、RX 帧率、弹速/模式，看到两边都在动就说明
  *     串口、波特率、接线和下位机解析都正常；
- *   - --raw=1 时打印每一帧 TX 的 8 字节十六进制，便于对照下位机协议。
+ *   - --raw=1 时打印每一帧 TX 的 16 字节十六进制，便于对照下位机协议。
  *
  * 安全默认：
  *   control=0、shoot=0，只发“空指令”测 TX，不会驱动云台或发射。
@@ -62,6 +62,10 @@ const std::string keys =
   "{shoot          | 0                       | 1 = shoot 置位（会尝试发射，需 --yes=1） }"
   "{yaw            | 0                       | 控制帧 yaw（rad） }"
   "{pitch          | 0                       | 控制帧 pitch（rad） }"
+  "{yaw_vel        | 0                       | yaw 速度（rad/s） }"
+  "{pitch_vel      | 0                       | pitch 速度（rad/s） }"
+  "{yaw_acc        | 0                       | yaw 加速度（rad/s²） }"
+  "{pitch_acc      | 0                       | pitch 加速度（rad/s²） }"
   "{yes            | 0                       | control/shoot=1 时的安全确认 }"
   "{raw            | 0                       | 1 = 打印每帧 TX 的十六进制 }";
 
@@ -170,6 +174,10 @@ int main(int argc, char * argv[])
   command.shoot = shoot;
   command.yaw = yaw;
   command.pitch = pitch;
+  command.yaw_vel = cli.get<double>("yaw_vel");
+  command.pitch_vel = cli.get<double>("pitch_vel");
+  command.yaw_acc = cli.get<double>("yaw_acc");
+  command.pitch_acc = cli.get<double>("pitch_acc");
 
   const auto start = std::chrono::steady_clock::now();
   const auto tx_period =

@@ -12,8 +12,9 @@
  *      [0xAA] [w, x, y, z: int16_t * 10000] [0xDD]
  *   2. 上行状态帧（9 字节，无帧尾）：
  *      [0xBB] [bullet_speed*100, mode, shoot_mode, ft_angle*10000: int16_t]
- *   3. 下行控制帧（8 字节）：
- *      [0xCC] [control: u8] [shoot: u8] [yaw*10000: i16] [pitch*10000: i16] [0xEE]
+ *   3. 下行控制帧（16 字节，小端）：
+ *      [0xCC] [control: u8] [shoot: u8] [yaw*10000: i16] [pitch*10000: i16]
+ *          [yaw_vel*1000: i16] [pitch_vel*1000: i16] [yaw_acc*100: i16] [pitch_acc*100: i16] [0xEE]
  *   4. 上行透传跳过帧（29 字节）：
  *      [0x5A] ... [0x0D]（ROS 雷达底盘包，CBoard 不消费，整帧跳过防载荷干扰）
  *   5. 导航下行帧（暂定 8 字节，导航 → hhh → 电控）
@@ -72,15 +73,17 @@ struct StatusDataFrame  // 上行状态帧（9 字节，无帧尾）
   std::int16_t ft_angle;
 };
 
-struct ControlDataFrame  // 下行控制帧（8 字节）
+struct ControlDataFrame  // 下行控制帧（16 字节，小端）
 {
   std::uint8_t header;
   std::uint8_t control;  // 控制使能
   std::uint8_t shoot;    // 射击使能
   std::int16_t yaw;      // rad * 10000
   std::int16_t pitch;    // rad * 10000
-  // std::int16_t yaw_vel;    // rad/s * 1000 前馈
-  // std::int16_t pitch_vel;  // rad/s * 1000
+  std::int16_t yaw_vel;    // rad/s * 1000
+  std::int16_t pitch_vel;  // rad/s * 1000
+  std::int16_t yaw_acc;    // rad/s² * 100
+  std::int16_t pitch_acc;  // rad/s² * 100
   std::uint8_t tail;
 };
 
@@ -96,7 +99,7 @@ struct NavCommandFrame  // 导航下行帧（暂定 8 字节）
 
 static_assert(sizeof(IMUDataFrame) == 10, "IMUDataFrame must be 10 bytes");
 static_assert(sizeof(StatusDataFrame) == 9, "StatusDataFrame must be 9 bytes");
-static_assert(sizeof(ControlDataFrame) == 8, "ControlDataFrame must be 8 bytes");
+static_assert(sizeof(ControlDataFrame) == 16, "ControlDataFrame must be 16 bytes");
 static_assert(sizeof(NavCommandFrame) == 8, "NavCommandFrame must be 8 bytes");
 
 // 纯协议编解码与滑动窗口拆包器（无硬件依赖，可离线单元测试）
@@ -117,6 +120,12 @@ public:
     frame.shoot = command.shoot ? 1 : 0;
     frame.yaw = clamp_scaled_i16(command.yaw, 10000.0);
     frame.pitch = clamp_scaled_i16(command.pitch, 10000.0);
+    if (command.control) {
+      frame.yaw_vel = clamp_scaled_i16(command.yaw_vel, 1000.0);
+      frame.pitch_vel = clamp_scaled_i16(command.pitch_vel, 1000.0);
+      frame.yaw_acc = clamp_scaled_i16(command.yaw_acc, 100.0);
+      frame.pitch_acc = clamp_scaled_i16(command.pitch_acc, 100.0);
+    }
     frame.tail = kControlTail;
 
     std::vector<std::uint8_t> bytes(sizeof(frame));

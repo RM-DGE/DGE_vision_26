@@ -47,9 +47,9 @@ ekf:
   # 首板位置、速度、外向相位、角速度、两组半径、高度差的方差
   initial_variance: [0.04, 0.04, 0.01, 0.04, 0.04, 0.0001, 0.1, 144, 0.0009, 0.0009, 0.0009]
   # 帧间匀加速度扰动的方差，平移和转动分别采用 m²/s⁴ 和 rad²/s⁴
-  q_accel_xy: 30.0
-  q_accel_z: 6.0
-  q_alpha: 3600.0
+  q_accel_xy: 40.0  # 水平平移
+  q_accel_z: 5.0    # 垂直平移
+  q_alpha: 3600.0   # 角速度
 
   # 四角整板关联
   association_gap_px: 2.0
@@ -65,36 +65,24 @@ ekf:
   diverge_cov: 150
 
 #####-----aimer参数-----#####
+# 枪口偏移补偿
 yaw_offset: 2.5 # degree -2.5
 pitch_offset: 2.4 # degree 2
 
 
-decision_speed: 7 # rad/s 决策速度
+decision_speed: 7 # 延时判决
 high_speed_delay_time: 0.04 # s
-low_speed_delay_time: 0.04 # s planner use this value
+low_speed_delay_time: 0.02 # s planner use this value
 
-# 锯齿波跟踪窗口。
-fire_control:
-  attack_window_deg: 120.0 # 目标本体总角窗，degree
-  max_yaw_speed: 3.0 # 云台有效最大角速度，rad/s
-  max_yaw_acc: 100.0 # 云台有效最大角加速度，rad/s^2
-  capability_ratio: 0.8 # 按有效能力的比例留余量
-  window_hysteresis: 0.2 # 新板进入内窗；旧板保留至能力外窗
-  mode_min_dwell_ms: 40.0 # 模式反向切换最小驻留；失效板立即退出
-  degraded_enter_speed: 12.0 # 进入中心守候的目标转速，rad/s
-  degraded_exit_speed: 10.0 # 恢复所需目标转速上限，rad/s
-  zero_window_hold_ms: 80.0 # 窗口持续为零后进入中心守候
-  recover_window_deg: 3.0 # 恢复所需最小半窗口，degree
+comming_angle: 75 # degree 切入角
+leaving_angle: 15 # degree 切出角
 
 #####-----shooter参数-----#####
 auto_fire: true # 是否由自瞄控制射击
 
-# 发弹接受区域：完整宽度/高度，单位 m；按距离和板朝向换算角度窗口。
-# 新装甲板：141 * 133 mm
-shoot_width_m: 0.12 # 接受区域完整宽度，m；0.12 对应单边 0.06 m
-shoot_height_m: 0.08 # 接受区域完整高度，m；0.08 对应单边 0.04 m
-shoot_distance_cap_m: 5.0 # 容差等效距离上限，m；不改变真实弹道距离
-shoot_max_imu_age_ms: 20.0 # 最新 IMU 接收年龄上限，ms；超时禁发，不是延迟补偿
+first_tolerance: 3 # 近距离射击容差，degree
+second_tolerance: 2 # 远距离射击容差，degree
+judge_distance: 2 # 距离判断阈值，m
 
 camera_name: "hikrobot"
 exposure_ms: 3.0

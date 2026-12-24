@@ -179,8 +179,8 @@ int main(int argc, char * argv[])
     }
 
     /// 发射逻辑
-    // switching/lost 阶段已清空火控计划，补盲指令不能沿用上次发弹许可。
-    command.shoot = shooter.shoot(command, aimer.fire_plan(), cboard->latest_imu(), solver);
+    // switching/lost 阶段已清空瞄准点，补盲指令不能沿用上次发弹许可。
+    command.shoot = shooter.shoot(command, aimer, targets, gimbal_pos);
 
     /// 下发云台/发射指令
     cboard->send(command);

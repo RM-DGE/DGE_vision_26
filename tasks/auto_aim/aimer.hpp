@@ -4,12 +4,35 @@
 #include <Eigen/Dense>
 #include <chrono>
 #include <list>
+#include <optional>
 
-#include "fire_control.hpp"
 #include "io/command.hpp"
+#include "target.hpp"
 
 namespace auto_aim
 {
+
+struct AimPoint
+{
+  bool valid = false;
+  Eigen::Vector4d xyza = Eigen::Vector4d::Zero();
+  int armor_id = -1;
+};
+
+struct AimSolution
+{
+  AimPoint armor;
+  double yaw = 0.0;
+  double pitch = 0.0;
+  double hit_dt = 0.0;  // 相对目标后验时刻的命中时间，含处理、发射和飞行延迟。
+};
+
+struct FirePlan
+{
+  AimPoint control_point;
+  double control_hit_dt = 0.0;
+  const char * reason = "no_target";
+};
 
 class Aimer
 {
@@ -24,7 +47,10 @@ public:
   void reset();
 
 private:
-  FireControl fire_control_;
+  int choose_plate(const Target & target);
+  double coming_angle_, leaving_angle_;
+  int lock_id_ = -1;
+  std::size_t track_id_ = 0;
   FirePlan plan_;
   double yaw_offset_;
   double pitch_offset_;
@@ -32,9 +58,9 @@ private:
   double low_speed_delay_time_;
   double decision_speed_;
 
-  std::optional<FireCandidate> solve_point(
-    const Target & base, const FireSelection & selection, int armor_id, double delay,
-    double bullet_speed) const;
+  std::optional<AimSolution> solve_point(
+    const Target & base, int fixed_id, double delay, double bullet_speed,
+    double flight_tolerance = 0.001);
 };
 
 }  // namespace auto_aim

@@ -422,10 +422,11 @@ int run()
     io::ControlDataFrame disabled{};
     check(
       read(first.fd, &disabled, sizeof(disabled)) == sizeof(disabled),
-      "control packet length unchanged");
+      "16-byte control packet");
     check(
-      disabled.header == 0xCC && disabled.tail == 0xEE && !disabled.control && !disabled.shoot,
-      "disabled control wire format unchanged");
+      disabled.header == 0xCC && disabled.tail == 0xEE && !disabled.control && !disabled.shoot &&
+        !disabled.yaw_vel && !disabled.pitch_vel && !disabled.yaw_acc && !disabled.pitch_acc,
+      "disabled command clears feedforward");
     first.imu(20000);  // Must be rejected before observer/buffer.
     std::this_thread::sleep_for(10ms);
     const io::IMUDataFrame split{0xAA, 10000, 0, 0, 0, 0xDD};

@@ -46,7 +46,7 @@ void CommandGener::generate_command()
     }
     if (input) {
       auto command = aimer_.aim(input->targets_, input->t, input->bullet_speed);
-      command.shoot = shooter_.shoot(command, aimer_.fire_plan(), input->gimbal_pos);
+      command.shoot = shooter_.shoot(command, aimer_, input->targets_, input->gimbal_pos);
       command.horizon_distance = input->targets_.empty()
                                    ? 0
                                    : std::sqrt(

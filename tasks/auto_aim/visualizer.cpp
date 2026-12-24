@@ -52,9 +52,7 @@ void draw_main_view(
   if (fire_plan)
     tools::draw_text(
       canvas,
-      fmt::format(
-        "fire {} plate {} window {:.1f}", fire_mode_name(fire_plan->mode), fire_plan->locked_plate,
-        fire_plan->half_window * 57.3),
+      fmt::format("plate {}", fire_plan->control_point.armor_id),
       {10, 135}, {0, 255, 255});
 }
 

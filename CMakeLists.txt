@@ -27,7 +27,6 @@ if(EKF_ONLY)
     tasks/auto_aim/target.cpp
     tasks/auto_aim/tracker.cpp
     tasks/auto_aim/aimer.cpp
-    tasks/auto_aim/fire_control.cpp
     tasks/auto_aim/shooter.cpp
     tools/trajectory.cpp)
   target_include_directories(ekf_core PUBLIC ${PROJECT_SOURCE_DIR} ${OpenCV_INCLUDE_DIRS})
@@ -37,12 +36,12 @@ if(EKF_ONLY)
   if(BUILD_TESTING)
     add_executable(ekf_algorithm_test tests/ekf_algorithm_test.cpp)
     target_link_libraries(ekf_algorithm_test PRIVATE ekf_core)
-    add_executable(fire_control_test tests/fire_control_test.cpp)
-    target_link_libraries(fire_control_test PRIVATE ekf_core)
+    add_executable(feedforward_test tests/feedforward_test.cpp)
+    target_link_libraries(feedforward_test PRIVATE ekf_core)
     foreach(config IN ITEMS standard3 sentry daedalus)
       set(config_path "${PROJECT_SOURCE_DIR}/configs/${config}.yaml")
       add_test(NAME ekf_algorithm_${config} COMMAND ekf_algorithm_test "${config_path}")
-      add_test(NAME fire_control_${config} COMMAND fire_control_test "${config_path}")
+      add_test(NAME feedforward_${config} COMMAND feedforward_test "${config_path}")
     endforeach()
   endif()
   return()
@@ -179,14 +178,12 @@ endif()
 
 add_executable(auto_aim_test EXCLUDE_FROM_ALL tests/auto_aim_test.cpp)
 add_executable(cboard_serial_test tests/cboard_serial_test.cpp)
-add_executable(gimbal_velocity_test tests/gimbal_velocity_test.cpp)
 add_executable(detector_video_test tests/detector_video_test.cpp)
 add_executable(handeye_test tests/handeye_test.cpp)
 add_executable(multi_usbcamera_test tests/multi_usbcamera_test.cpp)
 
 target_link_libraries(auto_aim_test PRIVATE ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools io)
 target_link_libraries(cboard_serial_test ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools io)
-target_link_libraries(gimbal_velocity_test ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools io)
 target_link_libraries(detector_video_test ${OpenCV_LIBS} fmt::fmt yaml-cpp tools auto_aim)
 target_link_libraries(handeye_test ${OpenCV_LIBS} fmt::fmt yaml-cpp tools io auto_aim)
 target_link_libraries(multi_usbcamera_test ${OpenCV_LIBS} fmt::fmt yaml-cpp tools io auto_aim)

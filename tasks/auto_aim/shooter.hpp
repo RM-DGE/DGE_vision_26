@@ -1,50 +1,45 @@
 #ifndef AUTO_AIM__SHOOTER_HPP
 #define AUTO_AIM__SHOOTER_HPP
 
+#include <list>
 #include <string>
 
-#include "fire_control.hpp"
+#include "aimer.hpp"
 #include "io/command.hpp"
-#include "tools/imu_time_buffer.hpp"
 
 namespace auto_aim
 {
-class Solver;
 struct ShotDiagnostics
 {
   const char * reason = "not_evaluated";
   int plate_id = -1;
-  double imu_age_ms = -1.0;
   double yaw_error = 0.0;
-  double pitch_error = 0.0;
-  double control_yaw_error = 0.0;
-  double control_pitch_error = 0.0;
   double yaw_window = 0.0;
-  double pitch_lower = 0.0;
-  double pitch_upper = 0.0;
+  double command_diff = 0.0;
+  double command_jump_limit = 0.0;
+  double rotation_speed = 0.0;
+  double distance = 0.0;
+  double judge_distance = 0.0;
 };
 
+// SP25 风格的 yaw 发弹判断：比较当前指令、上一帧指令和当前云台 yaw。
 class Shooter
 {
 public:
   Shooter(const std::string & config_path);
 
   bool shoot(
-    const io::Command & command, const FirePlan & plan, const tools::time_sync::ImuQuery & attitude,
-    const Solver & solver);
-  bool shoot(
-    const io::Command & command, const FirePlan & plan, const Eigen::Vector3d & gimbal_pos);
+    const io::Command & command, const Aimer & aimer, const std::list<Target> & targets,
+    const Eigen::Vector3d & gimbal_pos);
   const ShotDiagnostics & diagnostics() const { return diagnostics_; }
 
 private:
-  double width_m_;
-  double height_m_;
-  double max_imu_age_ms_;
-  double distance_cap_m_;
+  io::Command last_command_;
+  double judge_distance_;
+  double first_tolerance_;
+  double second_tolerance_;
   bool auto_fire_;
   ShotDiagnostics diagnostics_;
-  bool evaluate(
-    const io::Command & command, const FirePlan & plan, const Eigen::Vector3d & gimbal_pos);
 };
 }  // namespace auto_aim
 

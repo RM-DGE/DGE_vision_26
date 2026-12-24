@@ -75,27 +75,15 @@ decision_speed: 7 # rad/s 决策速度
 high_speed_delay_time: 0.05 # s
 low_speed_delay_time: 0.05 # s
 
-# 南理四板锯齿波跟踪窗口；能力值是待实测校准的初值。
-fire_control:
-  attack_window_deg: 120.0 # 目标本体总角窗，degree
-  max_yaw_speed: 3.0 # 云台有效最大角速度，rad/s
-  max_yaw_acc: 100.0 # 云台有效最大角加速度，rad/s^2
-  capability_ratio: 0.8 # 按有效能力的比例留余量
-  window_hysteresis: 0.2 # 新板进入内窗；旧板保留至能力外窗
-  mode_min_dwell_ms: 40.0 # 模式反向切换最小驻留；失效板立即退出
-  degraded_enter_speed: 12.0 # 进入中心守候的目标转速，rad/s
-  degraded_exit_speed: 10.0 # 恢复所需目标转速上限，rad/s
-  zero_window_hold_ms: 80.0 # 窗口持续为零后进入中心守候
-  recover_window_deg: 3.0 # 恢复所需最小半窗口，degree
+comming_angle: 60 # degree 切入角
+leaving_angle: 20 # degree 切出角
 
 #####-----shooter参数-----#####
 auto_fire: true # 是否由自瞄控制射击
 
-# 发弹接受区域：完整宽度/高度，单位 m；按距离和板朝向换算角度窗口。
-shoot_width_m: 0.12 # 接受区域完整宽度，m；0.12 对应单边 0.06 m
-shoot_height_m: 0.08 # 接受区域完整高度，m；0.08 对应单边 0.04 m
-shoot_distance_cap_m: 5.0 # 容差等效距离上限，m；不改变真实弹道距离
-shoot_max_imu_age_ms: 20.0 # 最新 IMU 接收年龄上限，ms；超时禁发，不是延迟补偿
+first_tolerance: 3 # 近距离射击容差，degree
+second_tolerance: 2 # 远距离射击容差，degree
+judge_distance: 2 # 距离判断阈值，m
 
 #####-----相机选择-----#####
 camera_name: "daedalus"   # 走共享内存接 Daedalus 仿真器

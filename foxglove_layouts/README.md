@@ -6,7 +6,7 @@
 |---|---|
 | [dge_debug_layout.json](dge_debug_layout.json) | 看原图、3D 场景、整板关联、更新次数和帧率 |
 | [ekf_debug_layout.json](ekf_debug_layout.json) | 看灯条端点像素残差、整板 NIS、两组半径、高差和不确定度 |
-| [gimbal_tracking_layout.json](gimbal_tracking_layout.json) | 看云台指令、图像时刻姿态、最新 IMU 时效和本帧控制计划 |
+| [gimbal_tracking_layout.json](gimbal_tracking_layout.json) | 看云台指令、图像时刻姿态、yaw 发弹判断、控制前馈和本帧控制计划 |
 
 ## 如何定位一帧问题
 
@@ -40,29 +40,27 @@
 | 位置 | 左图 | 右图 |
 |---|---|---|
 | 第一行 | Yaw 指令 / 图像时刻 IMU | Pitch 指令 / 图像时刻 IMU |
-| 第二行 | Yaw 发弹误差与接受上下界 | Pitch 发弹误差与接受上下界 |
-| 第三行 | 跟踪半窗口 / 新板进入半窗口 | EKF 目标转速，rad/s |
-| 第四行 | 最新 IMU 接收年龄，ms | 目标存在 / 计划有效 / 控制有效 / 发弹指令 |
+| 第二行 | Yaw 发弹误差与容差 | 相邻指令变化与跳变门限 |
+| 第三行 | Yaw / Pitch 角速度前馈，rad/s | EKF 目标转速，rad/s |
+| 第四行 | 目标距离与远近容差阈值，m | 目标存在 / 计划有效 / 控制有效 / 发弹指令 |
 
-状态表读取 `/dge/debug.fire_status`，沿用 EKF 表的“项目、当前、含义”三列，展示模式、锁定板、中心高度组、真实候选数量、发弹原因、评估板和 IMU 年龄。
+状态表读取 `/dge/debug.fire_status`，沿用 EKF 表的“项目、当前、含义”三列，展示计划状态、所选板号、发弹原因、评估板、Yaw 容差、相邻指令变化和目标距离。
 
-- 第一行反馈为图像对应时刻的姿态。第二行发弹误差为最新姿态减候选板弹道角，控制误差为控制指令减同一候选板弹道角，单位均为度。
-- 第二行的两条误差曲线需同时处于上下界内。Yaw 使用严格内界，Pitch 包含边界。全部发弹条件还包括有效计划、真实候选、IMU 时效和 `auto_fire`。
-- 误差与窗口对应状态表中的“评估板”。未评估候选时显示空值，切换候选时曲线可能跳变。`shoot_reason` 描述当前选出的诊断候选，不是所有候选的拒绝汇总。
-- 第三行跟踪窗口使用目标本体半角。它决定跟板范围，与第二行的云台发弹接受角窗含义不同。
-- IMU 年龄为主机接收年龄，未获取时显示空值。年龄上限读取运行 YAML 的 `shoot_max_imu_age_ms`，默认 20 ms。
+- 第一行反馈为图像对应时刻的姿态。第二行左图显示当前姿态与预测指令的 yaw 差值，单位为度；右图显示相邻两帧指令的 yaw 变化与门限。
+- Shooter 只判断 yaw：当前 yaw 误差必须严格小于容差；相邻指令变化在普通模式下必须小于两倍容差，在旋转模式下必须小于 18°。不再判断 pitch，也不单独检查最新 IMU 的有效性或接收年龄。
+- 容差按距离选择 `first_tolerance` / `second_tolerance`（阈值为 `judge_distance`）；目标转速绝对值大于 1.5 rad/s 时，容差再乘 `1 + 0.4 × (|ω| - 1.5)`，最多翻倍。
+- 误差与容差对应状态表中的“评估板”。未评估时显示空值，换板时曲线可能跳变。
+- 第三行显示当前预测指令的角速度前馈，单位 rad/s，尚未经过串口量化。
+- 第四行左图显示当前目标距离和 `judge_distance`，用于观察远近容差切换。
 - `fire_plan_valid=0` 时状态表显示“无有效计划”。`target_valid` 可包含暂丢保留目标，`shoot` 表示发送许可。
-- Yaw 下界通过现有 Plot 数学修饰符 `.@mul(-1)` 显示。云台调试见 [v0.71 版本说明](../doc/RobotModel4_v0.71.md)。
+- Yaw 下界通过现有 Plot 数学修饰符 `.@mul(-1)` 显示。
 
 | 发弹原因码 | 含义 |
 |---|---|
-| `allowed` | 候选板通过本帧全部检查 |
-| `invalid_imu` | 没有有效的最新真实 IMU 样本 |
-| `imu_age` | IMU 接收时刻在未来或年龄超限 |
-| `disabled_or_invalid_plan` | 总开关、控制许可、计划或角度无效 |
-| `no_real_plate` | 没有可评估的真实正面候选板 |
-| `plate_off_control_ray` | 控制指令超出候选板的双轴接受窗口 |
-| `yaw_error` / `pitch_error` | 最新姿态的对应轴超出接受窗口 |
+| `allowed` | 当前 yaw 与相邻指令变化均通过检查 |
+| `disabled_or_invalid_plan` | 总开关、控制许可、目标或有效瞄准点缺失 |
+| `yaw_error` | 当前姿态的 yaw 误差不小于容差 |
+| `command_jump` | 相邻指令 yaw 变化不小于对应门限 |
 | `not_evaluated` | 尚未执行发弹评估 |
 
-控制原因 `invalid_bullet_speed` 表示没有有效弹速，`hold` 表示保持选择，`minimum_dwell` 表示等待最小驻留，`plate_entered` 表示进入跟板，`window_empty` 表示边界等待，`speed_degraded` / `zero_window` 表示中心退化条件，`no_target` 表示没有可用目标，`control_ballistic_failure` 表示控制点弹道求解失败，`plate_left_during_solution` 表示锁板在弹道迭代后越过跟踪窗口。
+控制原因 `invalid_bullet_speed` 表示弹速无效，`no_target` 表示没有目标，`no_solution` 表示无法得到有效解，`track` 表示跟随所选实体板。

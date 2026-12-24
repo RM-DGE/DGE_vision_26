@@ -10,9 +10,11 @@
 
 namespace auto_aim
 {
-Aimer::Aimer(const std::string & config_path) : fire_control_(load_fire_control_config(config_path))
+Aimer::Aimer(const std::string & config_path)
 {
   const auto yaml = YAML::LoadFile(config_path);
+  coming_angle_ = yaml["comming_angle"].as<double>() / 57.3;
+  leaving_angle_ = yaml["leaving_angle"].as<double>() / 57.3;
   yaw_offset_ = yaml["yaw_offset"].as<double>() / 57.3;
   pitch_offset_ = yaml["pitch_offset"].as<double>() / 57.3;
   high_speed_delay_time_ = yaml["high_speed_delay_time"].as<double>();
@@ -24,39 +26,62 @@ Aimer::Aimer(const std::string & config_path) : fire_control_(load_fire_control_
     throw std::invalid_argument("Invalid aim offset");
 }
 
+int Aimer::choose_plate(const Target & target)
+{
+  if (track_id_ != target.track_id) {
+    lock_id_ = -1;
+    track_id_ = target.track_id;
+  }
+  const auto state = target.state();
+  const auto plates = target.xyza_list();
+  const double yaw = std::atan2(state.y, state.x);
+  const bool spinning = std::abs(state.rotation_speed) > 2.0;
+  int best = -1;
+  double best_angle = 0;
+  int count = 0;
+  for (int id = 0; id < 4; ++id) {
+    if (!target.geometry_ready(id) && id != target.last_id()) continue;
+    const double angle = tools::limit_rad(plates[id].w() - yaw);
+    if (spinning) {
+      // v0.70 按旋转方向区分来板和离板。
+      const double directed = state.rotation_speed > 0 ? angle : -angle;
+      if (std::abs(angle) <= coming_angle_ && directed < leaving_angle_) {
+        lock_id_ = -1;
+        return id;
+      }
+      continue;
+    }
+    if (std::abs(angle) > 60.0 / 57.3) continue;
+    ++count;
+    if (best >= 0 && best == lock_id_) continue;
+    if (id == lock_id_ || best < 0 || std::abs(angle) <= best_angle) {
+      best = id;
+      best_angle = std::abs(angle);
+    }
+  }
+  // 仅在两块板同时可选时保持上一次选择。
+  lock_id_ = count > 1 ? best : -1;
+  return best;
+}
+
 void Aimer::reset()
 {
-  fire_control_.reset();
+  lock_id_ = -1;
   plan_ = {};
   debug_aim_point = {};
 }
 
-std::optional<FireCandidate> Aimer::solve_point(
-  const Target & base, const FireSelection & selection, int armor_id, double delay,
-  double bullet_speed) const
+std::optional<AimSolution> Aimer::solve_point(
+  const Target & base, int fixed_id, double delay, double bullet_speed, double flight_tolerance)
 {
-  const auto state = base.state();
-  double fly_time = std::hypot(state.x, state.y) / bullet_speed;
-  for (int iter = 0; iter < 10; ++iter) {
+  // 第一次仅预测处理与系统延迟，再从同一后验状态迭代飞行时间。
+  double fly_time = 0;
+  for (int iter = 0; iter <= 10; ++iter) {
     const double hit_dt = delay + fly_time;
     const auto future = base.at(hit_dt);
-    const auto plates = future.xyza_list();
-    Eigen::Vector4d point;
-    if (armor_id >= 0) {
-      if (!fire_plate_eligible(future, armor_id)) return std::nullopt;
-      point = plates[armor_id];
-    } else {
-      if (!fire_plate_eligible(future, selection.reference_plate)) return std::nullopt;
-      const auto center = future.state();
-      const auto & reference = plates[selection.reference_plate];
-      const double radius = std::hypot(reference.x() - center.x, reference.y() - center.y);
-      const double angle = std::atan2(center.y, center.x) +
-                           (selection.mode == FireMode::boundary ? selection.boundary_offset : 0.0);
-      // 中心模式保持中心方位，使用所选高度组的前侧轨道距离和板高度。
-      point = {
-        center.x - radius * std::cos(angle), center.y - radius * std::sin(angle), reference.z(),
-        angle};
-    }
+    const int armor_id = fixed_id >= 0 ? fixed_id : choose_plate(future);
+    if (armor_id < 0) return std::nullopt;
+    const auto point = future.xyza_list()[armor_id];
     if (!point.allFinite()) return std::nullopt;
     const double distance = std::hypot(point.x(), point.y());
     if (distance < 0.01) return std::nullopt;
@@ -65,8 +90,8 @@ std::optional<FireCandidate> Aimer::solve_point(
       trajectory.unsolvable || !std::isfinite(trajectory.fly_time) ||
       !std::isfinite(trajectory.pitch))
       return std::nullopt;
-    if (std::abs(trajectory.fly_time - fly_time) < 0.001) {
-      return FireCandidate{
+    if (iter > 0 && std::abs(trajectory.fly_time - fly_time) < flight_tolerance) {
+      return AimSolution{
         {true, point, armor_id},
         std::atan2(point.y(), point.x()) + yaw_offset_,
         -(trajectory.pitch + pitch_offset_),
@@ -99,47 +124,35 @@ io::Command Aimer::aim(
     process_time + (std::abs(state.rotation_speed) > decision_speed_ ? high_speed_delay_time_
                                                                      : low_speed_delay_time_);
   if (!std::isfinite(delay) || process_time < 0.0) return {false, false, 0.0, 0.0};
-  const double seed_flight = std::hypot(state.x, state.y) / bullet_speed;
-  if (!std::isfinite(seed_flight)) return {false, false, 0.0, 0.0};
 
-  // 每帧只更新一次模式和锁板，飞行时间迭代期间固定选择。
-  const auto selection = fire_control_.select(base.at(delay + seed_flight), now);
-  plan_.decision_time = now;
-  plan_.mode = selection.mode;
-  plan_.half_window = selection.half_window;
-  plan_.enter_window = selection.enter_window;
-  plan_.locked_plate = selection.plate_id;
-  plan_.height_group = selection.reference_plate >= 0 ? selection.reference_plate % 2 : -1;
-  plan_.reason = selection.reason;
-  if (!selection.valid) return {false, false, 0.0, 0.0};
-  const int control_id = selection.mode == FireMode::track ? selection.plate_id : -1;
-  const auto control = solve_point(base, selection, control_id, delay, bullet_speed);
+  const auto control = solve_point(base, -1, delay, bullet_speed);
   if (!control) {
-    plan_.reason = "control_ballistic_failure";
+    plan_.reason = "no_solution";
     return {false, false, 0.0, 0.0};
   }
-  if (
-    selection.mode == FireMode::track &&
-    std::abs(fire_plate_angle(base.at(control->hit_dt), control->armor.xyza)) >
-      selection.half_window) {
-    fire_control_.release_plate();
-    plan_.reason = "plate_left_during_solution";
-    return {false, false, 0.0, 0.0};
-  }
-  plan_.valid = true;
+  plan_.reason = "track";
   plan_.control_point = control->armor;
   plan_.control_hit_dt = control->hit_dt;
-  debug_aim_point = plan_.control_point;
-  for (int id = 0; id < 4; ++id) {
-    if (selection.mode == FireMode::track && id != selection.plate_id) continue;
-    if (selection.mode == FireMode::center && id % 2 != plan_.height_group) continue;
-    const auto candidate =
-      id == control_id ? control : solve_point(base, selection, id, delay, bullet_speed);
-    if (!candidate) continue;
-    const auto & p = candidate->armor.xyza;
-    if (std::cos(tools::limit_rad(p.w() - std::atan2(p.y(), p.x()))) <= 1e-6) continue;
-    plan_.candidates.push_back(*candidate);
+  debug_aim_point = control->armor;
+  io::Command command{true, false, control->yaw, control->pitch};
+  // 固定本帧最终选中的板号，对同一条预测指令曲线做中心差分。
+  // 不对相邻帧指令求差，避免把换板跳变当作云台运动。
+  constexpr double dt = 0.005;
+  // 二阶差分会放大飞行时间迭代的截断误差，三个采样点使用相同的高精度。
+  const auto sample = [&](double offset) {
+    return solve_point(base, control->armor.armor_id, delay + offset, bullet_speed, 1e-8);
+  };
+  const auto before = sample(-dt);
+  const auto middle = sample(0);
+  const auto after = sample(dt);
+  if (before && middle && after) {
+    const double left = tools::limit_rad(middle->yaw - before->yaw);
+    const double right = tools::limit_rad(after->yaw - middle->yaw);
+    command.yaw_vel = (right + left) / (2 * dt);
+    command.yaw_acc = (right - left) / (dt * dt);
+    command.pitch_vel = (after->pitch - before->pitch) / (2 * dt);
+    command.pitch_acc = (after->pitch - 2 * middle->pitch + before->pitch) / (dt * dt);
   }
-  return {true, false, control->yaw, control->pitch};
+  return command;
 }
 }  // namespace auto_aim

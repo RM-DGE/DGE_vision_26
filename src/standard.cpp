@@ -78,8 +78,9 @@ int main(int argc, char * argv[])
     }
     auto command = aimer.aim(targets, t, cboard->bullet_speed.load());
 
-    // 视觉使用图像对应姿态，发弹检查使用最新真实 IMU 样本。
-    command.shoot = shooter.shoot(command, aimer.fire_plan(), cboard->latest_imu(), solver);
+    // 沿用 SP25 的 yaw 发弹判断：使用图像时刻的姿态与当前、上一帧预测指令。
+    const Eigen::Vector3d current_ypr = tools::eulers(solver.R_gimbal2world(), 2, 1, 0);
+    command.shoot = shooter.shoot(command, aimer, targets, current_ypr);
     cboard->send(command);
 
     const auto current_time = std::chrono::steady_clock::now();
@@ -98,7 +99,6 @@ int main(int argc, char * argv[])
     foxglove.publish_rmvision(armors, targets, aim_xyza, img.size());
     foxglove.publish_detector_markers(armors);
     foxglove.publish_tracker_markers(targets);
-    const Eigen::Vector3d current_ypr = tools::eulers(solver.R_gimbal2world(), 2, 1, 0);
     const Eigen::Quaterniond gimbal_world_q(solver.R_gimbal2world());
     foxglove.publish_tf(gimbal_world_q);
     foxglove.publish_scene(tracker, armors, targets, aim_valid, aim_xyza, gimbal_world_q);
@@ -128,9 +128,8 @@ int main(int argc, char * argv[])
     std::string text_angles = fmt::format("Yaw: {:.2f}  Pitch: {:.2f}", command.yaw, command.pitch);
     cv::putText(
       window, text_angles, cv::Point(10, 40), font, scale, cv::Scalar(0, 255, 0), thickness);
-    std::string text_shoot = fmt::format(
-      "Shoot: {}  {}  plate {}", command.shoot ? 1 : 0,
-      auto_aim::fire_mode_name(aimer.fire_plan().mode), aimer.fire_plan().locked_plate);
+    std::string text_shoot =
+      fmt::format("Shoot: {}  plate {}", command.shoot ? 1 : 0, aimer.debug_aim_point.armor_id);
     cv::putText(
       window, text_shoot, cv::Point(10, 60), font, scale, cv::Scalar(0, 0, 255), thickness);
 

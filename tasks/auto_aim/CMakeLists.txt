@@ -12,7 +12,6 @@ add_library(auto_aim OBJECT
     detector.cpp
     solver.cpp
     aimer.cpp
-    fire_control.cpp
     target.cpp
     tracker.cpp
     voter.cpp

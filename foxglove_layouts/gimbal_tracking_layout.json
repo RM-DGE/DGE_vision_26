@@ -190,27 +190,19 @@
       "yAxisLabel": "°"
     },
     "Plot!gimbal_tracking_3": {
-      "foxglovePanelTitle": "Yaw 发弹误差 / 接受窗口",
+      "foxglovePanelTitle": "Yaw 发弹误差 / 容差",
       "paths": [
         {
           "value": "/dge/debug.shoot_yaw_error_deg",
-          "label": "最新姿态 − 候选弹道角",
+          "label": "当前姿态 − 控制指令",
           "enabled": true,
           "color": "#22d3ee",
           "timestampMethod": "receiveTime",
           "showLine": true
         },
         {
-          "value": "/dge/debug.shoot_control_yaw_error_deg",
-          "label": "控制指令 − 候选弹道角",
-          "enabled": true,
-          "color": "#fb923c",
-          "timestampMethod": "receiveTime",
-          "showLine": true
-        },
-        {
           "value": "/dge/debug.shoot_yaw_window_deg",
-          "label": "接受上界",
+          "label": "容差",
           "enabled": true,
           "color": "#a78bfa",
           "timestampMethod": "receiveTime",
@@ -218,7 +210,7 @@
         },
         {
           "value": "/dge/debug.shoot_yaw_window_deg.@mul(-1)",
-          "label": "接受下界",
+          "label": "−容差",
           "enabled": true,
           "color": "#34d399",
           "timestampMethod": "receiveTime",
@@ -303,40 +295,24 @@
       "followingViewWidth": 10,
       "yAxisLabel": "0 / 1"
     },
-    "Plot!fire_pitch": {
-      "foxglovePanelTitle": "Pitch 发弹误差 / 接受窗口",
+    "Plot!shoot_command_jump": {
+      "foxglovePanelTitle": "相邻指令变化 / 跳变门限",
       "paths": [
         {
-          "value": "/dge/debug.shoot_pitch_error_deg",
-          "label": "最新姿态 − 候选弹道角",
+          "value": "/dge/debug.shoot_command_diff_deg",
+          "label": "相邻指令变化",
           "enabled": true,
           "color": "#22d3ee",
           "timestampMethod": "receiveTime",
           "showLine": true
         },
         {
-          "value": "/dge/debug.shoot_control_pitch_error_deg",
-          "label": "控制指令 − 候选弹道角",
-          "enabled": true,
-          "color": "#fb923c",
-          "timestampMethod": "receiveTime",
-          "showLine": true
-        },
-        {
-          "value": "/dge/debug.shoot_pitch_upper_deg",
-          "label": "接受上界",
+          "value": "/dge/debug.shoot_command_jump_limit_deg",
+          "label": "跳变门限",
           "enabled": true,
           "color": "#a78bfa",
           "timestampMethod": "receiveTime",
           "showLine": true
-        },
-        {
-          "value": "/dge/debug.shoot_pitch_lower_deg",
-          "label": "接受下界",
-          "enabled": true,
-          "color": "#34d399",
-          "timestampMethod": "receiveTime",
-          "showLine": true
         }
       ],
       "showXAxisLabels": true,
@@ -349,20 +325,20 @@
       "followingViewWidth": 10,
       "yAxisLabel": "°"
     },
-    "Plot!fire_window": {
-      "foxglovePanelTitle": "跟踪窗口（目标本体半角）",
+    "Plot!feedforward_velocity": {
+      "foxglovePanelTitle": "控制角速度前馈（rad/s）",
       "paths": [
         {
-          "value": "/dge/debug.fire_half_window_deg",
-          "label": "旧板保留半窗",
+          "value": "/dge/debug.yaw_vel_rad_s",
+          "label": "Yaw 前馈",
           "enabled": true,
           "color": "#22d3ee",
           "timestampMethod": "receiveTime",
           "showLine": true
         },
         {
-          "value": "/dge/debug.fire_enter_window_deg",
-          "label": "新板进入半窗",
+          "value": "/dge/debug.pitch_vel_rad_s",
+          "label": "Pitch 前馈",
           "enabled": true,
           "color": "#fb923c",
           "timestampMethod": "receiveTime",
@@ -377,16 +353,24 @@
       "isSynced": true,
       "xAxisVal": "timestamp",
       "followingViewWidth": 10,
-      "yAxisLabel": "°"
+      "yAxisLabel": "rad/s"
     },
-    "Plot!fire_imu": {
-      "foxglovePanelTitle": "发弹 IMU 接收年龄",
+    "Plot!shoot_distance": {
+      "foxglovePanelTitle": "目标距离 / 容差切换阈值",
       "paths": [
         {
-          "value": "/dge/debug.shoot_imu_age_ms",
-          "label": "最新样本年龄",
+          "value": "/dge/debug.shoot_distance_m",
+          "label": "弹道距离",
           "enabled": true,
           "color": "#22d3ee",
+          "timestampMethod": "receiveTime",
+          "showLine": true
+        },
+        {
+          "value": "/dge/debug.shoot_judge_distance_m",
+          "label": "远近容差阈值",
+          "enabled": true,
+          "color": "#fb923c",
           "timestampMethod": "receiveTime",
           "showLine": true
         }
@@ -399,7 +383,7 @@
       "isSynced": true,
       "xAxisVal": "timestamp",
       "followingViewWidth": 10,
-      "yAxisLabel": "ms"
+      "yAxisLabel": "m"
     },
     "Table!fire_status": {
       "foxglovePanelTitle": "火控状态与发弹原因",
@@ -437,7 +421,7 @@
         "second": {
           "direction": "row",
           "first": "Plot!gimbal_tracking_3",
-          "second": "Plot!fire_pitch",
+          "second": "Plot!shoot_command_jump",
           "splitPercentage": 50
         },
         "splitPercentage": 50
@@ -446,13 +430,13 @@
         "direction": "column",
         "first": {
           "direction": "row",
-          "first": "Plot!fire_window",
+          "first": "Plot!feedforward_velocity",
           "second": "Plot!gimbal_tracking_4",
           "splitPercentage": 50
         },
         "second": {
           "direction": "row",
-          "first": "Plot!fire_imu",
+          "first": "Plot!shoot_distance",
           "second": "Plot!gimbal_tracking_5",
           "splitPercentage": 50
         },
