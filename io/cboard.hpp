@@ -13,7 +13,8 @@
 #include <vector>
 
 #include "io/command.hpp"
-#include "io/socketserial.hpp"
+#include "io/serial/cboard_protocol.hpp"
+#include "io/serial/socketserial.hpp"
 #include "tools/imu_time_buffer.hpp"
 #include "tools/logger.hpp"
 #include "tools/time_sync_config.hpp"
@@ -29,50 +30,6 @@ enum Mode
   outpost  //前哨站
 };
 const std::vector<std::string> MODES = {"idle", "auto_aim", "small_buff", "big_buff", "outpost"};
-
-//没有双射单位
-// enum ShootMode
-// {
-//   left_shoot,
-//   right_shoot,
-//   both_shoot
-// };
-// const std::vector<std::string> SHOOT_MODES = {"left_shoot", "right_shoot", "both_shoot"};
-
-#pragma pack(push, 1)
-struct IMUDataFrame
-{
-  uint8_t header;
-  int16_t w;
-  int16_t x;
-  int16_t y;
-  int16_t z;
-  uint8_t tail;
-  // int16_t w;
-};
-
-struct StatusDataFrame
-{
-  uint8_t header;
-  int16_t bullet_speed;
-  int16_t mode;
-  int16_t ShootMode;
-  int16_t ft_angle;
-};
-
-struct ControlDataFrame
-{
-  uint8_t header;
-  uint8_t control;  //控制
-  uint8_t shoot;    //射击
-  int16_t yaw;
-  int16_t pitch;
-  uint8_t tail;
-  // int16_t yaw_vel;        // x1000 (单位 rad/s)
-  // int16_t pitch_vel;
-  // int16_t horizon_distance;//无人机水平距离
-};
-#pragma pack(pop)
 
 // 串口/共享内存收到的一帧 IMU。timestamp 是接收时刻的 steady_clock，
 // ROS 桥接层用它反推数据年龄，不能直接当成 ROS 时间使用。
@@ -126,7 +83,7 @@ public:
       config.wait_ms);
   }
 
-  // Compatibility API: failure is explicit, never a fabricated/old attitude.
+  // 标定工具使用。查询不到图像对应的真实姿态时终止采样。
   virtual Eigen::Quaterniond imu_at(std::chrono::steady_clock::time_point timestamp)
   {
     const auto result = imu_query(timestamp);
@@ -170,9 +127,12 @@ private:
   ImuObserver imu_observer_;
   StatusObserver status_observer_;
 
+  CBoardProtocol protocol_;
   mutable SerialPortMultithread serial_;
 
-  void callback(const std::vector<uint8_t> & frame);
+  void callback(const std::vector<uint8_t> & chunk);
+  void handle_imu_frame(const IMUDataFrame & data);
+  void handle_status_frame(const StatusDataFrame & data);
 
   std::string read_yaml(const std::string & config_path);
   int read_baudrate(const std::string & config_path);

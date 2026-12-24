@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# Build the ROS2 interface package used by DGE_vision_26.
-#
-# ROS2/rosidl cannot generate messages when the workspace path contains
-# non-ASCII characters (this repository lives under "桌面/DGE_vision_26"),
-# so the sources are copied to an ASCII path before running colcon.
+# Build sp_msgs and dge_nav_bridge in a Linux workspace.
+# Keep the generated ROS interfaces off the Windows mount under WSL.
 #
 # Usage:
 #   ./ros2_ws/build.sh

@@ -11,6 +11,9 @@
 
 #include "io/camera.hpp"
 #include "io/cboard.hpp"
+#ifdef SENTRY_ROS2
+#include "io/ros2/mcu_ros_bridge.hpp"
+#endif
 #include "io/usbcamera/usbcamera.hpp"
 #include "tasks/auto_aim/aimer.hpp"
 #include "tasks/auto_aim/shooter.hpp"
@@ -60,6 +63,10 @@ int main(int argc, char * argv[])
     time_sync.max_gap_ms, time_sync.wait_ms);
 
   auto cboard = io::make_cboard(config_path);
+#ifdef SENTRY_ROS2
+  // 导航只订阅电控数据。控制指令仍由主循环直接发送。
+  io::McuRosBridge bridge(*cboard, config_path);
+#endif
   io::Camera camera(config_path);
   io::USBCamera usbcam1(yaml["usb_left_device"].as<std::string>(), config_path);
   io::USBCamera usbcam2(yaml["usb_right_device"].as<std::string>(), config_path);

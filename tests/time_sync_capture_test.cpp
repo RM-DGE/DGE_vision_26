@@ -300,9 +300,13 @@ int run()
     } catch (const std::runtime_error &) {
       rejected = true;
     }
-    check(rejected, "compatibility API must fail explicitly without an attitude");
+    check(rejected, "calibration requires a measured attitude");
     board.buffer.push({t, Eigen::Quaterniond::Identity()});
-    check(board.imu_at(t).isApprox(Eigen::Quaterniond::Identity()), "compatibility exact hit");
+    check(board.imu_at(t).isApprox(Eigen::Quaterniond::Identity()), "calibration exact hit");
+    check(board.image_imu(t + 1ms, {1, 20, 12}).valid(), "physical camera compensates IMU offset");
+    check(board.image_imu(t, {0, 20, 0}).valid(), "simulator samples share the image timestamp");
+    check(
+      !board.image_imu(t + 1ms, {0, 20, 0}).valid(), "missing pose must not reuse an older frame");
 
     // Local shared state needs no simulator, camera SDK, serial port, or IPC files.
     io::DaedalusShared shared;

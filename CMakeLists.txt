@@ -106,6 +106,16 @@ include_directories(${EIGEN3_INCLUDE_DIR})
 include_directories(${OpenCV_INCLUDE_DIRS})
 include_directories(${PROJECT_SOURCE_DIR})
 
+# 只有哨兵和回环测试需要 ROS 2。
+find_package(ament_cmake QUIET)
+if(ament_cmake_FOUND)
+  find_package(rclcpp QUIET)
+  find_package(std_msgs QUIET)
+  find_package(sensor_msgs QUIET)
+  find_package(geometry_msgs QUIET)
+  find_package(sp_msgs QUIET)
+  find_package(rosidl_typesupport_cpp QUIET)
+endif()
 
 add_subdirectory(tools)
 add_subdirectory(io)
@@ -116,37 +126,27 @@ if(BUILD_TESTING)
   target_link_libraries(time_sync_capture_test PRIVATE fmt::fmt spdlog::spdlog)
 endif()
 add_subdirectory(tasks/auto_aim)
-# add_subdirectory(tasks/auto_buff)
 add_subdirectory(tasks/omniperception)
 
 ####################src###################
 add_executable(standard src/standard.cpp)
 add_executable(sentry_DGE src/sentry_DGE.cpp)
-# add_executable(mt_standard src/mt_standard.cpp)
-# add_executable(standard_mpc src/standard_mpc.cpp)
-# add_executable(auto_aim_debug_mpc src/auto_aim_debug_mpc.cpp)
-# add_executable(mt_auto_aim_debug src/mt_auto_aim_debug.cpp)
-# add_executable(sentry_multithread src/sentry_multithread.cpp)
-# add_executable(sentry_debug src/sentry_debug.cpp)
-
 
 target_link_libraries(standard ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools io)
 target_link_libraries(sentry_DGE ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim omniperception tools io)
 
-# ROS2 桥接层暂时不接入 sentry_DGE：当前调试阶段先保证纯自瞄链路。
-# 桥接代码保留在 io/ros2/mcu_ros_bridge.*，需要时再重新链接 io_ros2。
-if(DGE_ROS2_FOUND)
-  add_executable(mcu_ros_delay_test tests/mcu_ros_delay_test.cpp)
-  target_link_libraries(mcu_ros_delay_test ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools io io_ros2)
+# 调试程序按需构建
+add_executable(auto_aim_debug_mpc EXCLUDE_FROM_ALL src/auto_aim_debug_mpc.cpp io/gimbal/gimbal.cpp)
+target_link_libraries(auto_aim_debug_mpc PRIVATE ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools io)
+
+if(TARGET io_ros2)
+  target_link_libraries(sentry_DGE io_ros2)
+  target_compile_definitions(sentry_DGE PRIVATE SENTRY_ROS2)
+  add_executable(mcu_ros_delay_test
+    tests/mcu_ros_delay_test.cpp tools/exiter.cpp tools/logger.cpp tools/math_tools.cpp)
+  target_link_libraries(mcu_ros_delay_test
+    ${OpenCV_LIBS} fmt::fmt spdlog::spdlog yaml-cpp io_ros2)
 endif()
-# target_link_libraries(mt_standard ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim auto_buff tools io)
-# target_link_libraries(standard_mpc ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools io)
-# target_link_libraries(standard_mpc ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim auto_buff tools io)
-# target_link_libraries(auto_aim_debug_mpc ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools io)
-# target_link_libraries(auto_aim_debug_mpc ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim auto_buff tools io)
-# target_link_libraries(mt_auto_aim_debug ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim auto_buff tools io)
-# target_link_libraries(sentry_multithread ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim auto_buff tools io ${CERES_LIBRARIES})
-# target_link_libraries(sentry_debug ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim auto_buff tools io ${CERES_LIBRARIES})
 
 ##################calibration################
 add_executable(capture calibration/capture.cpp)
@@ -172,81 +172,21 @@ target_link_libraries(calibrate_validate ${OpenCV_LIBS} fmt::fmt yaml-cpp tools 
 ##################tests##################
 if(BUILD_TESTING)
   add_executable(armor_observation_test tests/armor_observation_test.cpp)
-  target_link_libraries(armor_observation_test PRIVATE ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools io)
+  target_link_libraries(armor_observation_test PRIVATE ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim omniperception tools io)
   add_test(NAME armor_observation COMMAND armor_observation_test)
   set_tests_properties(armor_observation PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 endif()
 
-# add_executable(auto_aim_test tests/auto_aim_test.cpp)
-# add_executable(auto_buff_test tests/auto_buff_test.cpp)
-# add_executable(camera_detect_test tests/camera_detect_test.cpp)
-# add_executable(camera_test tests/camera_test.cpp)
-# add_executable(camera_thread_test tests/camera_thread_test.cpp)
+add_executable(auto_aim_test EXCLUDE_FROM_ALL tests/auto_aim_test.cpp)
 add_executable(cboard_serial_test tests/cboard_serial_test.cpp)
-# add_executable(fire_test tests/fire_test.cpp)
-# add_executable(detector_video_test tests/detector_video_test.cpp)
-# add_executable(gimbal_response_test tests/gimbal_response_test.cpp)
+add_executable(gimbal_velocity_test tests/gimbal_velocity_test.cpp)
+add_executable(detector_video_test tests/detector_video_test.cpp)
 add_executable(handeye_test tests/handeye_test.cpp)
-# add_executable(dm_test tests/dm_test.cpp)
-# add_executable(minimum_vision_system tests/minimum_vision_system.cpp)
 add_executable(multi_usbcamera_test tests/multi_usbcamera_test.cpp)
 
-# target_link_libraries(auto_aim_test ${OpenCV_LIBS} fmt::fmt yaml-cpp tools io auto_aim)
-# target_link_libraries(auto_buff_test ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_buff tools io)
-# target_link_libraries(camera_detect_test ${OpenCV_LIBS} fmt::fmt yaml-cpp tools auto_aim io)
-# target_link_libraries(camera_test ${OpenCV_LIBS} fmt::fmt tools io)
-# target_link_libraries(camera_thread_test ${OpenCV_LIBS} fmt::fmt auto_aim tools io)
+target_link_libraries(auto_aim_test PRIVATE ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools io)
 target_link_libraries(cboard_serial_test ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools io)
-# target_link_libraries(fire_test ${OpenCV_LIBS} fmt::fmt tools io)
-# target_link_libraries(detector_video_test ${OpenCV_LIBS} fmt::fmt yaml-cpp tools auto_aim)
-# target_link_libraries(gimbal_response_test ${OpenCV_LIBS} fmt::fmt yaml-cpp tools io)
+target_link_libraries(gimbal_velocity_test ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools io)
+target_link_libraries(detector_video_test ${OpenCV_LIBS} fmt::fmt yaml-cpp tools auto_aim)
 target_link_libraries(handeye_test ${OpenCV_LIBS} fmt::fmt yaml-cpp tools io auto_aim)
-# target_link_libraries(dm_test ${OpenCV_LIBS} fmt::fmt yaml-cpp tools io)
-# target_link_libraries(minimum_vision_system ${OpenCV_LIBS} fmt::fmt yaml-cpp tools io auto_aim)
 target_link_libraries(multi_usbcamera_test ${OpenCV_LIBS} fmt::fmt yaml-cpp tools io auto_aim)
-
-# add_executable(gimbal_test tests/gimbal_test.cpp)
-# target_link_libraries(gimbal_test ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools io)
-
-# add_executable(planner_test tests/planner_test.cpp)
-# target_link_libraries(planner_test ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools io)
-
-# add_executable(planner_test_offline tests/planner_test_offline.cpp)
-# target_link_libraries(planner_test_offline ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools io)
-
-# add_executable(standard_test/standard_test.cpp)
-# target_link_libraries(standard_test ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools io)
-
-# add_executable(standard_mpc_test/standard_mpc_test.cpp)
-# target_link_libraries(standard_mpc_test ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools io)
-
-# add_executable(observation_test tests/observation_test.cpp)
-# target_link_libraries(observation_test ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools io)
-
-# # 检查 ROS 环境
-# find_package(ament_cmake QUIET)
-# find_package(rclcpp QUIET)
-# find_package(std_msgs QUIET)
-# find_package(rosidl_typesupport_cpp QUIET)
-# find_package(sp_msgs QUIET)
-# # 只有在找到 ROS 环境时才会添加 sentry 和 publish_test
-# if(ament_cmake_FOUND AND rclcpp_FOUND AND std_msgs_FOUND AND rosidl_typesupport_cpp_FOUND AND sp_msgs_FOUND)
-#     # 编译 sentry 和 publish_test
-#     add_executable(sentry src/sentry.cpp)
-#     add_executable(sentry_bp src/sentry_bp.cpp)
-#     add_executable(sentry_debug src/sentry_debug.cpp)
-#     add_executable(sentry_multithread src/sentry_multithread.cpp)
-#     add_executable(publish_test tests/publish_test.cpp)
-#     add_executable(subscribe_test tests/subscribe_test.cpp)
-#     add_executable(topic_loop_test tests/topic_loop_test.cpp)
-
-#     target_link_libraries(sentry ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim omniperception tools io)
-#     target_link_libraries(sentry_bp ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim omniperception tools io)
-#     target_link_libraries(sentry_debug ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim omniperception tools io)
-#     target_link_libraries(sentry_multithread ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim omniperception tools io)
-#     target_link_libraries(publish_test ${OpenCV_LIBS} fmt::fmt tools io auto_aim)
-#     target_link_libraries(subscribe_test ${OpenCV_LIBS} fmt::fmt tools io)
-#     target_link_libraries(topic_loop_test ${OpenCV_LIBS} fmt::fmt tools io)
-# else()
-#     message(STATUS "ROS2 environment not found, skipping ROS2-related code.")
-# endif()

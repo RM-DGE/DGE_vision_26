@@ -28,7 +28,8 @@
  *   4  TX 一次都没发出去（检查 --tx_hz / 串口是否连接）
  */
 
-#include "io/cboard.hpp"
+#include <fmt/format.h>
+#include <yaml-cpp/yaml.h>
 
 #include <atomic>
 #include <chrono>
@@ -38,14 +39,12 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <opencv2/opencv.hpp>
 #include <string>
 #include <system_error>
 #include <thread>
 
-#include <fmt/format.h>
-#include <opencv2/opencv.hpp>
-#include <yaml-cpp/yaml.h>
-
+#include "io/cboard.hpp"
 #include "tools/exiter.hpp"
 #include "tools/logger.hpp"
 
@@ -72,21 +71,13 @@ auto mode_name(int mode) -> std::string
   return "unknown(" + std::to_string(mode) + ")";
 }
 
-// 仅用于显示：和 CBoard::send() 的组帧方式保持一致（8 字节，packed）。
+// 直接调用协议层编码器，确保打印的十六进制字节与 CBoard::send() 实际发送完全一致。
 auto control_frame_hex(const io::Command & command) -> std::string
 {
-  io::ControlDataFrame frame{};
-  frame.header = 0xCC;
-  frame.control = command.control ? 1 : 0;
-  frame.shoot = command.shoot ? 1 : 0;
-  frame.yaw = static_cast<int16_t>(command.yaw * 10000);
-  frame.pitch = static_cast<int16_t>(command.pitch * 10000);
-  frame.tail = 0xEE;
-
-  const auto * bytes = reinterpret_cast<const std::uint8_t *>(&frame);
+  const auto bytes = io::CBoardProtocol::encode_control(command);
   std::string text;
-  for (std::size_t i = 0; i < sizeof(frame); ++i) {
-    text += fmt::format("{:02X} ", static_cast<unsigned>(bytes[i]));
+  for (std::uint8_t byte : bytes) {
+    text += fmt::format("{:02X} ", static_cast<unsigned>(byte));
   }
   return text;
 }
@@ -166,9 +157,8 @@ int main(int argc, char * argv[])
     return 2;
   }
 
-  cboard->set_imu_observer([&](const io::ImuSample &) {
-    imu_frames.fetch_add(1, std::memory_order_relaxed);
-  });
+  cboard->set_imu_observer(
+    [&](const io::ImuSample &) { imu_frames.fetch_add(1, std::memory_order_relaxed); });
   cboard->set_status_observer([&](const io::StatusSample & sample) {
     status_frames.fetch_add(1, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(status_mutex);
@@ -182,9 +172,8 @@ int main(int argc, char * argv[])
   command.pitch = pitch;
 
   const auto start = std::chrono::steady_clock::now();
-  const auto tx_period = tx_hz > 0.0
-                           ? std::chrono::duration<double>(1.0 / tx_hz)
-                           : std::chrono::duration<double>(0.0);
+  const auto tx_period =
+    tx_hz > 0.0 ? std::chrono::duration<double>(1.0 / tx_hz) : std::chrono::duration<double>(0.0);
 
   auto next_tx = start;
   auto last_print = start;
@@ -211,8 +200,7 @@ int main(int argc, char * argv[])
       if (raw) std::cout << "[cboard_test] TX " << control_frame_hex(command) << std::endl;
       next_tx += std::chrono::duration_cast<std::chrono::steady_clock::duration>(tx_period);
       if (next_tx < now) {
-        next_tx =
-          now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(tx_period);
+        next_tx = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(tx_period);
       }
     }
 
@@ -239,7 +227,8 @@ int main(int argc, char * argv[])
     std::this_thread::sleep_for(5ms);
   }
 
-  const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  const auto elapsed =
+    std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   const auto imu_count = imu_frames.load(std::memory_order_relaxed);
   const auto status_count = status_frames.load(std::memory_order_relaxed);
 
@@ -261,7 +250,9 @@ int main(int argc, char * argv[])
 
   if (imu_count == 0) {
     std::cerr << "\n[cboard_test] 没有收到任何 RX 帧。检查：\n"
-                 "  1) 设备是否存在：ls -l " << device << "\n"
+                 "  1) 设备是否存在：ls -l "
+              << device
+              << "\n"
                  "  2) 当前用户是否有串口权限：sudo usermod -aG dialout $USER（重新登录）\n"
                  "  3) 波特率是否与下位机一致（常见 115200）\n"
                  "  4) TX/RX 是否交叉、GND 是否共地、下位机是否上电\n"

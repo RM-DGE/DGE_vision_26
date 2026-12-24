@@ -1,5 +1,24 @@
-#ifndef IO_SERIAL_PORT_HPP
-#define IO_SERIAL_PORT_HPP
+/**
+ * @file serial_port.hpp
+ * @brief Linux POSIX 底层串口设备封装（8N1 原始模式）
+ *
+ * 分层位置：串口通信栈第 1 层（操作系统设备层）
+ *   Linux 内核设备 (/dev/tty*)
+ *     -> io/serial/serial_port.hpp      (本文件：同步打开/关闭/读写/排空)
+ *     -> io/serial/socketserial.hpp     (多线程字节流收发与自动重连)
+ *     -> io/serial/cboard_protocol.hpp  (CBoard 协议编解码与滑动窗口拆包)
+ *     -> io/cboard.hpp/.cpp             (业务层：IMU 时间缓存与观察者分发)
+ *
+ * 职责边界：
+ *   - 使用 open/termios/poll/ioctl(TIOCEXCL) 实现单设备独占访问与非阻塞超时读写；
+ *   - 拔线或异常时安全释放文件描述符，读取超时时保留已收到的半包字节；
+ *   - 不包含线程管理、断线重连和任何业务协议逻辑。
+ *
+ * 注意：当前波特率映射仅支持 9600 与 115200（其余值回退为 115200）。
+ */
+
+#ifndef IO__SERIAL__SERIAL_PORT_HPP
+#define IO__SERIAL__SERIAL_PORT_HPP
 
 #include <fcntl.h>
 #include <poll.h>
@@ -133,4 +152,5 @@ private:
   }
 };
 }  // namespace io
-#endif
+
+#endif  // IO__SERIAL__SERIAL_PORT_HPP

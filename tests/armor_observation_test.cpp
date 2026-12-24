@@ -10,6 +10,7 @@
 #include "tasks/auto_aim/yolos/yolo11.hpp"
 #include "tasks/auto_aim/yolos/yolov8.hpp"
 #include "tasks/auto_aim/yolos/yolov5.hpp"
+#include "tasks/omniperception/decider.hpp"
 
 namespace
 {
@@ -96,6 +97,33 @@ void run(const std::string & config)
   auto plate = restored.front();
   classifier.classify(plate, image);
   require(!plate.pattern.empty() && plate.confidence > 0, "classifier inference");
+
+  // 同一帧中，友方和低优先级装甲板都排在目标前面。
+  omniperception::Decider decider("configs/sentry.yaml");
+  auto first = detections.front();
+  first.color = auto_aim::blue;
+  first.center_norm.x = .75f;
+  auto low = first;
+  low.color = auto_aim::red;
+  low.name = auto_aim::sentry;
+  omniperception::DetectionResult selected{{first, low, detections.front()}, {}};
+  decider.prepare_omni(selected, omniperception::Camera::left);
+  require(
+    selected.armors.size() == 2 && selected.armors.front().name == auto_aim::three,
+    "side camera must select the enemy with the highest priority");
+  require(
+    std::abs(selected.delta_yaw - (120 + .125 * 87.7) * CV_PI / 180) < 1e-6,
+    "side camera angle must belong to the selected armor");
+
+  omniperception::DetectionResult right{{first, detections.front()}, {}};
+  decider.prepare_omni(right, omniperception::Camera::right);
+  require(
+    std::abs(right.delta_yaw - (-120 + .125 * 87.7) * CV_PI / 180) < 1e-6 &&
+      std::abs(right.delta_pitch + .125 * 56.7 * CV_PI / 180) < 1e-6,
+    "right camera angles use the same selected center and radians");
+  omniperception::DetectionResult empty{{first}, {}};
+  decider.prepare_omni(empty, omniperception::Camera::left);
+  require(empty.armors.empty(), "friendly-only frames do not enter the candidate queue");
 
   // 两侧都选中左侧灯条时，不能把原始四点改成两点。
   auto_aim::LightbarDetector detector("configs/sentry.yaml");

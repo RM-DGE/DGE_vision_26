@@ -10,19 +10,19 @@ namespace multithread
 CommandGener::CommandGener(
   auto_aim::Shooter & shooter, auto_aim::Aimer & aimer, io::CBoard & cboard,
   tools::Plotter & plotter, bool debug)
-: shooter_(shooter), aimer_(aimer), cboard_(cboard), plotter_(plotter), stop_(false), debug_(debug)
+: cboard_(cboard),
+  shooter_(shooter),
+  aimer_(aimer),
+  plotter_(plotter),
+  debug_(debug),
+  thread_(&CommandGener::generate_command, this)
 {
-  thread_ = std::thread(&CommandGener::generate_command, this);
 }
 
 CommandGener::~CommandGener()
 {
-  {
-    std::lock_guard<std::mutex> lock(mtx_);
-    stop_ = true;
-  }
-  cv_.notify_all();
-  if (thread_.joinable()) thread_.join();
+  stop_ = true;
+  thread_.join();
 }
 
 void CommandGener::push(
@@ -31,7 +31,6 @@ void CommandGener::push(
 {
   std::lock_guard<std::mutex> lock(mtx_);
   latest_ = {targets, t, bullet_speed, gimbal_pos};
-  cv_.notify_one();
 }
 
 void CommandGener::generate_command()
@@ -43,8 +42,7 @@ void CommandGener::generate_command()
       std::lock_guard<std::mutex> lock(mtx_);
       if (latest_ && tools::delta_time(std::chrono::steady_clock::now(), latest_->t) < 0.2) {
         input = latest_;
-      } else
-        input = std::nullopt;
+      }
     }
     if (input) {
       auto command = aimer_.aim(input->targets_, input->t, input->bullet_speed);

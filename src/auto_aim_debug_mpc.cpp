@@ -61,7 +61,6 @@ int main(int argc, char * argv[])
       auto gs = gimbal.state();
       //读取弹速
       auto plan = planner.plan(target, 24.2);
-      // auto plan = planner.plan(target, gs.bullet_speed);
 
       gimbal.send(
         plan.control, plan.fire, plan.yaw, plan.yaw_vel, plan.yaw_acc, plan.pitch, plan.pitch_vel,
@@ -73,8 +72,6 @@ int main(int argc, char * argv[])
 
       auto fired = gs.bullet_count > last_bullet_count;
       last_bullet_count = gs.bullet_count;
-
-      // tools::logger()->info("Plan Fire: {} | Actual Fired: {}", plan.fire ? "ON" : "OFF", fired ? "YES" : "NO");
 
       nlohmann::json data;
       data["t"] = tools::delta_time(std::chrono::steady_clock::now(), t0);
@@ -98,15 +95,11 @@ int main(int argc, char * argv[])
       data["fire"] = plan.fire ? 1 : 0;
       data["fired"] = fired ? 1 : 0;
 
-      if (target.has_value()) {
-        data["target_z"] = target->ekf_x()[4];   //z
-        data["target_vz"] = target->ekf_x()[5];  //vz
-      }
-
-      if (target.has_value()) {
-        data["w"] = target->ekf_x()[7];
-      } else {
-        data["w"] = 0.0;
+      if (target) {
+        const auto state = target->state();
+        data["target_z"] = state.z;
+        data["target_vz"] = state.vz;
+        data["w"] = state.rotation_speed;
       }
 
       plotter.plot(data);
@@ -131,11 +124,9 @@ int main(int argc, char * argv[])
       target_queue.push(std::nullopt);
 
     if (!targets.empty()) {
-      auto target = targets.front();
+      const auto & target = targets.front();
 
-      // 当前帧target更新后
-      std::vector<Eigen::Vector4d> armor_xyza_list = target.armor_xyza_list();
-      for (const Eigen::Vector4d & xyza : armor_xyza_list) {
+      for (const auto & xyza : target.xyza_list()) {
         auto image_points =
           solver.reproject_armor(xyza.head(3), xyza[3], target.armor_type, target.name);
         tools::draw_points(img, image_points, {0, 255, 0});
@@ -152,29 +143,27 @@ int main(int argc, char * argv[])
     double fps = 1.0 / tools::delta_time(now, last_time);
     last_time = now;
 
-    // tools::logger()->info("w:{:.2f} x:{:.2f} y:{:.2f} z:{:.2f}]", q.w(), q.x(), q.y(), q.z());
-
     // --- 新增：获取电控上传的当前状态 ---
-    auto gs = gimbal.state(); // 获取 rx_data 中的 yaw 和 pitch
+    auto gs = gimbal.state();  // 获取 rx_data 中的 yaw 和 pitch
 
     // --- 新增：将四元数转换为欧拉角（用于对比检查 IMU 姿态） ---
     // q 是刚才从 gimbal.q(t) 获取的
-    Eigen::Vector3d imu_ypr = tools::eulers(q.toRotationMatrix(), 2, 1, 0); 
-    float imu_yaw = imu_ypr[0];   // 转为角度
+    Eigen::Vector3d imu_ypr = tools::eulers(q.toRotationMatrix(), 2, 1, 0);
+    float imu_yaw = imu_ypr[0];  // 转为角度
     float imu_pitch = imu_ypr[1];
 
     // --- 新增：格式化字符串 ---
     std::string fps_str = fmt::format("FPS: {:.1f}", fps);
-    std::string rx_str  = fmt::format("Rx (State) Y: {:.2f}  P: {:.2f}", gs.yaw, gs.pitch);
+    std::string rx_str = fmt::format("Rx (State) Y: {:.2f}  P: {:.2f}", gs.yaw, gs.pitch);
     std::string imu_str = fmt::format("Rx (IMU)   Y: {:.2f}  P: {:.2f}", imu_yaw, imu_pitch);
-    std::string tx_str  = fmt::format("Tx (Plan)  Y: {:.2f}  P: {:.2f}", current_tx_yaw.load(), current_tx_pitch.load());
+    std::string tx_str = fmt::format(
+      "Tx (Plan)  Y: {:.2f}  P: {:.2f}", current_tx_yaw.load(), current_tx_pitch.load());
 
     // --- 新增：在图像左上角绘制文字 ---
-    // cv::putText(图像, 文本, 左下角坐标, 字体, 缩放, 颜色(B,G,R), 粗细)
     cv::putText(img, fps_str, {20, 40}, cv::FONT_HERSHEY_SIMPLEX, 1.0, {0, 255, 0}, 2);
-    cv::putText(img, rx_str,  {20, 80}, cv::FONT_HERSHEY_SIMPLEX, 0.8, {255, 255, 0}, 2); // 青色
-    cv::putText(img, imu_str, {20, 110}, cv::FONT_HERSHEY_SIMPLEX, 0.8, {255, 150, 0}, 2); // 橙色
-    cv::putText(img, tx_str,  {20, 140}, cv::FONT_HERSHEY_SIMPLEX, 0.8, {0, 0, 255}, 2);   // 红色
+    cv::putText(img, rx_str, {20, 80}, cv::FONT_HERSHEY_SIMPLEX, 0.8, {255, 255, 0}, 2);    // 青色
+    cv::putText(img, imu_str, {20, 110}, cv::FONT_HERSHEY_SIMPLEX, 0.8, {255, 150, 0}, 2);  // 橙色
+    cv::putText(img, tx_str, {20, 140}, cv::FONT_HERSHEY_SIMPLEX, 0.8, {0, 0, 255}, 2);     // 红色
 
     cv::resize(img, img, {}, 0.5, 0.5);  // 显示时缩小图片尺寸
     cv::imshow("reprojection", img);

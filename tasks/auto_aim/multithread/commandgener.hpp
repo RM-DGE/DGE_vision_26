@@ -1,13 +1,16 @@
-#ifndef AUTO_AIM_MULTITHREAD__HPP
-#define AUTO_AIM_MULTITHREAD__HPP
+#ifndef AUTO_AIM_MULTITHREAD__COMMANDGENER_HPP
+#define AUTO_AIM_MULTITHREAD__COMMANDGENER_HPP
 
+#include <atomic>
+#include <chrono>
+#include <list>
+#include <mutex>
 #include <optional>
+#include <thread>
 
 #include "io/cboard.hpp"
 #include "tasks/auto_aim/aimer.hpp"
 #include "tasks/auto_aim/shooter.hpp"
-#include "tasks/auto_aim/tracker.hpp"
-#include "tasks/omniperception/decider.hpp"
 #include "tools/plotter.hpp"
 
 namespace auto_aim
@@ -33,7 +36,6 @@ private:
   {
     std::list<auto_aim::Target> targets_;
     std::chrono::steady_clock::time_point t;
-    // std::function<void()> decide;
     double bullet_speed;
     Eigen::Vector3d gimbal_pos;
   };
@@ -45,9 +47,9 @@ private:
 
   std::optional<Input> latest_;
   std::mutex mtx_;
-  std::condition_variable cv_;
+  std::atomic<bool> stop_{false};
+  bool debug_;
   std::thread thread_;
-  bool stop_, debug_;
 
   void generate_command();
 };
@@ -56,4 +58,4 @@ private:
 
 }  // namespace auto_aim
 
-#endif  // AUTO_AIM_MULTITHREAD__HPP
+#endif  // AUTO_AIM_MULTITHREAD__COMMANDGENER_HPP
