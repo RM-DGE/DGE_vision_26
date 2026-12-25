@@ -71,8 +71,8 @@ pitch_offset: 2.4 # degree 2
 
 
 decision_speed: 7 # 延时判决
-high_speed_delay_time: 0.04 # s
-low_speed_delay_time: 0.02 # s planner use this value
+high_speed_delay_time: 0.02 # s
+low_speed_delay_time: 0.01 # s planner use this value
 
 comming_angle: 75 # degree 切入角
 leaving_angle: 15 # degree 切出角
