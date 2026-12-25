@@ -18,6 +18,7 @@ public:
   ArmorType armor_type = small;
   ArmorPriority priority = fifth;
   std::size_t track_id = 0;
+  bool tracking = false;  // 仅目标已确认时允许发弹；detecting / temp_lost 只跟随。
 
   static Target synthetic(double x, double vyaw, double radius, double h);
 

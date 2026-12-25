@@ -356,11 +356,11 @@
       "yAxisLabel": "rad/s"
     },
     "Plot!shoot_distance": {
-      "foxglovePanelTitle": "目标距离 / 容差切换阈值",
+      "foxglovePanelTitle": "车心水平距离 / 远近容差阈值",
       "paths": [
         {
           "value": "/dge/debug.shoot_distance_m",
-          "label": "弹道距离",
+          "label": "车心水平距离",
           "enabled": true,
           "color": "#22d3ee",
           "timestampMethod": "receiveTime",

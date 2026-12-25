@@ -1466,9 +1466,9 @@ void FoxgloveServer::publish_debug(
         std::to_string(shot->command_jump_limit * rad_to_deg) + "°",
       "上一帧到当前指令的 yaw 变化与允许上限");
     fire_status_row(
-      "目标距离",
+      "车心水平距离",
       std::to_string(shot->distance) + " m / " + std::to_string(shot->judge_distance) + " m",
-      "当前弹道距离与远近容差切换阈值");
+      "用于远近容差判断的车心水平距离与 judge_distance；不含装甲板半径/高度，也不是弹道距离");
   }
   fire_status_row("发弹指令", command.shoot ? "允许" : "禁止", "本帧发送的许可，不代表已实际发射");
   dbg["armors"] = static_cast<int>(armors.size());

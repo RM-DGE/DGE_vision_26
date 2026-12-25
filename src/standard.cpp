@@ -58,11 +58,13 @@ int main(int argc, char * argv[])
 
   while (!exiter.exit()) {
     if (!camera.read_for(img, t, 100ms) || img.empty()) {
+      shooter.reset();
       cboard->send({false, false, 0, 0});
       continue;
     }
     const auto aligned = cboard->image_imu(t, time_sync);
     if (!aligned.valid()) {
+      shooter.reset();
       cboard->send({false, false, 0, 0});
       continue;
     }
@@ -73,6 +75,7 @@ int main(int argc, char * argv[])
     recorder.record(armors, t, q);
     auto targets = tracker.track(armors, t);
     if (tracker.frame().status == auto_aim::FrameStatus::ignored) {
+      shooter.reset();
       cboard->send(io::Command{false, false, 0, 0});
       continue;
     }

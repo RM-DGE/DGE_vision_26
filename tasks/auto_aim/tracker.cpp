@@ -49,7 +49,9 @@ bool Tracker::prepare(std::list<Armor> & armors, Time t)
 std::list<Target> Tracker::targets() const
 {
   if (state_ == "lost") return {};
-  return {target_};
+  std::list<Target> result{target_};
+  result.front().tracking = state_ == "tracking";
+  return result;
 }
 
 std::list<Target> Tracker::track(std::list<Armor> & armors, Time t)

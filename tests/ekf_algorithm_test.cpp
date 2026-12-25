@@ -335,24 +335,50 @@ void aim_switching(const std::string & config)
     require(!aimer.debug_aim_point.valid, "empty target must clear stale aim marker");
   }
 }
+std::string judge_override_config(const std::string & base, double judge_distance)
+{
+  auto yaml = YAML::LoadFile(base);
+  yaml["judge_distance"] = judge_distance;
+  const auto dir = std::filesystem::path("Testing/Temporary");
+  std::filesystem::create_directories(dir);
+  const auto path = dir / ("judge-override-" + std::filesystem::path(base).stem().string() + "-" +
+                           std::to_string(static_cast<int>(judge_distance)) + ".yaml");
+  std::ofstream file(path);
+  file.exceptions(std::ios::badbit | std::ios::failbit);
+  file << yaml;
+  return path.string();
+}
 void shooter_yaw_logic(const std::string & config)
 {
   const auto yaml = YAML::LoadFile(config);
+  const double first_tol = yaml["first_tolerance"].as<double>() / 57.3;
   const double near_tol = yaml["first_tolerance"].as<double>() / 57.3;
   const double far_tol = yaml["second_tolerance"].as<double>() / 57.3;
   const double judge_distance = yaml["judge_distance"].as<double>();
   const double near_x = std::max(.5, judge_distance - .5);
   const double far_x = judge_distance + 1.0;
+  const auto tracked = [](double x, double omega) {
+    auto target = auto_aim::Target::synthetic(x, omega, .25, .08);
+    target.tracking = true;
+    return target;
+  };
 
   {
     auto_aim::Aimer aimer(config);
     auto_aim::Shooter shooter(config);
-    const auto target = auto_aim::Target::synthetic(near_x, 0.0, .25, .08);
+    const auto target = tracked(near_x, 0.0);
     const auto command = aimer.aim({target}, target.time(), 24.5, false);
     require(command.control && aimer.debug_aim_point.valid, "fixture creates a valid near aim");
     require(
       shooter.shoot(command, aimer, {target}, {command.yaw, 99.0, -99.0}),
       "firing depends on yaw only, not pitch");
+    require(
+      std::abs(shooter.diagnostics().distance - near_x) < 1e-9 &&
+        std::abs(shooter.diagnostics().judge_distance - judge_distance) < 1e-9,
+      "distance diagnostics must expose the center horizontal distance used by judge_distance");
+    require(
+      std::abs(shooter.diagnostics().command_jump_limit - 2.0 * near_tol) < 1e-9,
+      "normal command-jump diagnostics must expose twice the active tolerance");
     require(
       shooter.shoot(command, aimer, {target}, {command.yaw + .75 * near_tol, command.pitch, 0.0}),
       "near yaw error inside tolerance must allow firing");
@@ -367,7 +393,7 @@ void shooter_yaw_logic(const std::string & config)
   {
     auto_aim::Aimer aimer(config);
     auto_aim::Shooter shooter(config);
-    const auto target = auto_aim::Target::synthetic(far_x, 0.0, .25, .08);
+    const auto target = tracked(far_x, 0.0);
     const auto command = aimer.aim({target}, target.time(), 24.5, false);
     require(command.control && aimer.debug_aim_point.valid, "fixture creates a valid far aim");
     require(
@@ -384,7 +410,7 @@ void shooter_yaw_logic(const std::string & config)
   {
     auto_aim::Aimer aimer(config);
     auto_aim::Shooter shooter(config);
-    const auto target = auto_aim::Target::synthetic(near_x, 0.0, .25, .08);
+    const auto target = tracked(near_x, 0.0);
     const auto command = aimer.aim({target}, target.time(), 24.5, false);
     require(command.control && aimer.debug_aim_point.valid, "fixture creates a valid jump aim");
     require(
@@ -408,12 +434,15 @@ void shooter_yaw_logic(const std::string & config)
   {
     auto_aim::Aimer aimer(config);
     auto_aim::Shooter shooter(config);
-    const auto target = auto_aim::Target::synthetic(far_x, 4.0, .25, .08);
+    const auto target = tracked(far_x, 4.0);
     const auto command = aimer.aim({target}, target.time(), 24.5, false);
     require(command.control && aimer.debug_aim_point.valid, "fixture creates a valid spin aim");
     require(
       shooter.shoot(command, aimer, {target}, {command.yaw, command.pitch, 0.0}),
       "aligned spin target must allow firing");
+    require(
+      std::abs(shooter.diagnostics().command_jump_limit - 18.0 / 57.3) < 1e-9,
+      "spin command-jump diagnostics must expose the 18 degree guard for far targets");
     require(
       shooter.shoot(command, aimer, {target}, {command.yaw + 1.5 * far_tol, command.pitch, 0.0}),
       "spin mode must double the base tolerance");
@@ -424,7 +453,7 @@ void shooter_yaw_logic(const std::string & config)
 
   {
     auto_aim::Aimer aimer(config);
-    const auto target = auto_aim::Target::synthetic(far_x, 4.0, .25, .08);
+    const auto target = tracked(far_x, 4.0);
     const auto command = aimer.aim({target}, target.time(), 24.5, false);
     require(command.control && aimer.debug_aim_point.valid, "fixture creates a spin jump aim");
 
@@ -454,8 +483,39 @@ void shooter_yaw_logic(const std::string & config)
 
   {
     auto_aim::Aimer aimer(config);
+    auto_aim::Shooter shooter(judge_override_config(config, 100.0));
+    const auto target = tracked(far_x, 4.0);
+    const auto command = aimer.aim({target}, target.time(), 24.5, false);
+    require(
+      command.control && aimer.debug_aim_point.valid, "fixture creates a high-tolerance spin aim");
+    require(
+      shooter.shoot(command, aimer, {target}, {command.yaw, command.pitch, 0.0}),
+      "aligned near spin target must allow firing");
+    const double spin_tolerance = first_tol * std::min(1.0 + 0.4 * (4.0 - 1.5), 2.0);
+    const double expected_jump_limit = std::max(18.0 / 57.3, 2.0 * spin_tolerance);
+    require(
+      std::abs(shooter.diagnostics().command_jump_limit - expected_jump_limit) < 1e-9,
+      "spin command-jump diagnostics must match max(18 degrees, twice tolerance)");
+
+    auto allowed_jump = command;
+    allowed_jump.yaw += 0.9 * expected_jump_limit;
+    require(
+      shooter.shoot(allowed_jump, aimer, {target}, {allowed_jump.yaw, allowed_jump.pitch, 0.0}),
+      "a spin command change below the effective limit must allow firing");
+    auto blocked_jump = allowed_jump;
+    blocked_jump.yaw += 1.05 * expected_jump_limit;
+    require(
+      !shooter.shoot(blocked_jump, aimer, {target}, {blocked_jump.yaw, blocked_jump.pitch, 0.0}),
+      "a spin command change above the effective limit must inhibit firing");
+    require(
+      std::string(shooter.diagnostics().reason) == "command_jump",
+      "effective spin jump rejection must report command_jump");
+  }
+
+  {
+    auto_aim::Aimer aimer(config);
     auto_aim::Shooter shooter(config);
-    const auto target = auto_aim::Target::synthetic(-far_x, 0.0, .25, .08);
+    const auto target = tracked(-far_x, 0.0);
     const auto command = aimer.aim({target}, target.time(), 24.5, false);
     require(command.control && aimer.debug_aim_point.valid, "fixture creates a wrapped aim");
     require(
@@ -471,7 +531,7 @@ void shooter_yaw_logic(const std::string & config)
   {
     auto_aim::Aimer aimer(config);
     auto_aim::Shooter shooter(config);
-    const auto target = auto_aim::Target::synthetic(near_x, 0.0, .25, .08);
+    const auto target = tracked(near_x, 0.0);
     const io::Command command{true, false, 0.0, 0.0};
     require(
       !shooter.shoot(command, aimer, {target}, {0.0, 0.0, 0.0}),
@@ -488,6 +548,47 @@ void shooter_yaw_logic(const std::string & config)
       !shooter.shoot(
         io::Command{false, false, aim.yaw, aim.pitch}, aimer, {target}, {aim.yaw, aim.pitch, 0.0}),
       "disabled control must inhibit firing");
+  }
+
+  {
+    auto_aim::Aimer aimer(config);
+    auto_aim::Shooter shooter(config);
+    auto target = tracked(near_x, 0.0);
+    target.tracking = false;
+    const auto command = aimer.aim({target}, target.time(), 24.5, false);
+    require(
+      command.control && aimer.debug_aim_point.valid,
+      "fixture creates a valid aim for the unconfirmed target");
+    require(
+      !shooter.shoot(command, aimer, {target}, {command.yaw, command.pitch, 0.0}),
+      "an unconfirmed target must inhibit firing even with aligned yaw");
+    require(
+      std::string(shooter.diagnostics().reason) == "not_tracking",
+      "unconfirmed target must report not_tracking");
+    target.tracking = true;
+    require(
+      shooter.shoot(command, aimer, {target}, {command.yaw, command.pitch, 0.0}),
+      "the same aligned command must allow firing after tracking is confirmed");
+  }
+
+  {
+    auto_aim::Aimer aimer(config);
+    auto_aim::Shooter shooter(config);
+    const auto target = tracked(near_x, 0.0);
+    const auto command = aimer.aim({target}, target.time(), 24.5, false);
+    require(command.control && aimer.debug_aim_point.valid, "fixture creates a reset aim");
+    auto stale = command;
+    stale.yaw += 0.2;
+    require(
+      !shooter.shoot(stale, aimer, {target}, {stale.yaw, stale.pitch, 0.0}),
+      "the intentionally blocked command must still become Shooter's previous command");
+    shooter.reset();
+    require(
+      shooter.shoot(command, aimer, {target}, {command.yaw, command.pitch, 0.0}),
+      "reset must clear stale history before a new command after a bypass");
+    require(
+      std::string(shooter.diagnostics().reason) == "allowed",
+      "a command after reset must be evaluated against the reset history");
   }
 }
 std::string tracker_config(
@@ -611,6 +712,41 @@ void camera_calibration(const std::string & config)
     "constrained pose initializes small plate zero");
   a.type = auto_aim::big;
   require(!solver.solve(a) && !a.four_plate(), "only a small plate may start a four-plate track");
+}
+
+void shooting_lifecycle(const std::string & config, bool omni)
+{
+  TrackerCase f(config, 3, 1, omni);
+  auto_aim::Aimer aimer(config);
+  auto_aim::Shooter shooter(config);
+  const auto check = [&](bool observed, const std::string & state) {
+    std::list<auto_aim::Armor> measurements;
+    if (observed) measurements.push_back(f.armor);
+    const auto targets = f.step(measurements);
+    require(f.tracker.state() == state, "unexpected tracker state");
+    require(targets.empty() == (state == "lost"), "targets must follow tracker visibility");
+    if (!targets.empty())
+      require(
+        targets.front().tracking == (state == "tracking"),
+        "Target::tracking must match the tracker confirmation state");
+
+    const auto cmd = aimer.aim(targets, f.time, 24.5, false);
+    require(cmd.control == (state != "lost"), "preserve control through temporary loss");
+    const bool allowed = shooter.shoot(cmd, aimer, targets, {cmd.yaw, cmd.pitch, 0.0});
+    require(allowed == (state == "tracking"), ("aligned command in " + state).c_str());
+    if (state == "detecting" || state == "temp_lost")
+      require(
+        std::string(shooter.diagnostics().reason) == "not_tracking",
+        "detecting or temporarily lost target must report not_tracking");
+  };
+  check(true, "detecting");
+  check(true, "detecting");
+  check(true, "tracking");
+  check(false, "temp_lost");
+  check(true, "tracking");
+  check(false, "temp_lost");
+  check(false, "lost");
+  check(true, "detecting");
 }
 
 void tracking_pixels(const std::string & config)
@@ -893,6 +1029,8 @@ int main(int argc, char ** argv)
   run("pixel-only tracking", [&] { tracking_pixels(config); });
   run("ignored frame", [&] { ignored_frame(config); });
   run("shooter yaw logic", [&] { shooter_yaw_logic(config); });
+  run("standard shooting lifecycle", [&] { shooting_lifecycle(config, false); });
+  run("omni shooting lifecycle", [&] { shooting_lifecycle(config, true); });
   run("frame allowance 2", [&] { target_lifecycle(config, 2, 10, false); });
   run("frame allowance 15", [&] { target_lifecycle(config, 15, 10, false); });
   run("frame allowance 15 at 50 FPS / omni", [&] { target_lifecycle(config, 15, 20, true); });

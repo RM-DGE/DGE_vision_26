@@ -28,9 +28,15 @@ bool Shooter::shoot(
     last_command_ = command;
     return false;
   }
+  if (!targets.front().tracking) {
+    diagnostics_.reason = "not_tracking";
+    last_command_ = command;
+    return false;
+  }
 
   const auto target = targets.front();
   const auto state = target.state();
+  // 用于 judge_distance 远近容差判断的是车心水平距离，不是板心弹道距离。
   const double distance = std::hypot(state.x, state.y);
   const double rotation_speed = state.rotation_speed;
   const double abs_omega = std::abs(rotation_speed);
@@ -55,11 +61,14 @@ bool Shooter::shoot(
   diagnostics_.command_diff = std::abs(tools::limit_rad(last_command_.yaw - command.yaw));
   constexpr double max_plate_switch_jump = 18.0 / 57.3;
   diagnostics_.yaw_window = tolerance;
-  diagnostics_.command_jump_limit = abs_omega > 1.5 ? max_plate_switch_jump : tolerance * 2.0;
+  const double normal_jump_limit = tolerance * 2.0;
+  const double spin_jump_limit = abs_omega > 1.5 ? max_plate_switch_jump : 0.0;
+  // 普通与旋转分支任一通过即可；旋转模式实际门限是 max(18°, 2×容差)。
+  diagnostics_.command_jump_limit = std::max(normal_jump_limit, spin_jump_limit);
 
   const bool normal_shoot =
-    diagnostics_.command_diff < tolerance * 2.0 && diagnostics_.yaw_error < tolerance;
-  const bool spin_shoot = abs_omega > 1.5 && diagnostics_.command_diff < max_plate_switch_jump &&
+    diagnostics_.command_diff < normal_jump_limit && diagnostics_.yaw_error < tolerance;
+  const bool spin_shoot = spin_jump_limit > 0.0 && diagnostics_.command_diff < spin_jump_limit &&
                           diagnostics_.yaw_error < tolerance;
 
   const bool should_shoot = normal_shoot || spin_shoot;
@@ -72,5 +81,11 @@ bool Shooter::shoot(
   }
   last_command_ = command;
   return should_shoot;
+}
+
+void Shooter::reset()
+{
+  last_command_ = io::Command{false, false, 0, 0};
+  diagnostics_ = {};
 }
 }  // namespace auto_aim

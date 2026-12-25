@@ -99,6 +99,7 @@ int main(int argc, char * argv[])
     // 1. 工业相机取图
     camera.read_for(img, timestamp, 100ms);
     if (img.empty()) {
+      shooter.reset();
       cboard->send(io::Command{false, false, 0, 0});
       std::this_thread::sleep_for(10ms);
       continue;
@@ -118,6 +119,7 @@ int main(int argc, char * argv[])
       last_alignment_log = alignment_now;
     }
     if (!aligned.valid()) {
+      shooter.reset();
       cboard->send(io::Command{false, false, 0, 0});
       tools::logger()->debug(
         "[time_sync] skipped image_ns={} reason={} wait_ms={:.3f}",
@@ -150,6 +152,7 @@ int main(int argc, char * argv[])
     recorder.record(armors, timestamp, q, &detection_queue);
     auto [switch_target, targets] = tracker.track(detection_queue, armors, timestamp);
     if (tracker.frame().status == auto_aim::FrameStatus::ignored) {
+      shooter.reset();
       cboard->send(io::Command{false, false, 0, 0});
       continue;
     }

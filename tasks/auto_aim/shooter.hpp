@@ -31,6 +31,8 @@ public:
   bool shoot(
     const io::Command & command, const Aimer & aimer, const std::list<Target> & targets,
     const Eigen::Vector3d & gimbal_pos);
+  // 外部绕过 shoot() 直接发送禁用指令时，同步清空上一帧指令历史。
+  void reset();
   const ShotDiagnostics & diagnostics() const { return diagnostics_; }
 
 private:
