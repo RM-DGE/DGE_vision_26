@@ -51,6 +51,8 @@ std::list<Target> Tracker::targets() const
   if (state_ == "lost") return {};
   std::list<Target> result{target_};
   result.front().tracking = state_ == "tracking";
+  // 双板同时入滤时，两块板都有观测依据，不能用残差排名决定唯一候选。
+  for (int id = 0; id < 4; ++id) result.front().observed_[id] = frame_.update.complete(id);
   return result;
 }
 

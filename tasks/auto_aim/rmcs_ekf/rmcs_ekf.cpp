@@ -14,6 +14,7 @@ Config load_config(const YAML::Node & node)
   c.init_max_rms_px = node["init_max_rms_px"].as<double>();
   c.noise_observation = node["noise_observation"].as<double>();
   c.q_accel_xy = node["q_accel_xy"].as<double>();
+  c.q_speed = node["q_speed"].as<double>(c.q_speed);
   c.q_accel_z = node["q_accel_z"].as<double>();
   c.q_alpha = node["q_alpha"].as<double>();
   c.association_gap_px = node["association_gap_px"].as<double>();
@@ -70,7 +71,7 @@ RobotModel::RobotModel(const Config & config) : config_(config)
       (config.initial_variance.array() > 0).all()) ||
     !config.initial_variance.allFinite() || !std::isfinite(config.noise_observation))
     throw std::invalid_argument("invalid EKF variance or NIS threshold");
-  for (double q : {config.q_accel_xy, config.q_accel_z, config.q_alpha})
+  for (double q : {config.q_accel_xy, config.q_speed, config.q_accel_z, config.q_alpha})
     if (!std::isfinite(q) || q < 0) throw std::invalid_argument("invalid process noise");
 }
 
@@ -116,6 +117,14 @@ void RobotModel::predict(double dt)
   axis(1, 4, config_.q_accel_xy);
   axis(2, 5, config_.q_accel_z);
   axis(6, 7, config_.q_alpha);
+
+  // 加减速主要沿行进方向。把这一帧内的相对速度扰动同时积分到位置和速度。
+  const Eigen::Vector2d v = x_.segment<2>(3);
+  const Eigen::Matrix2d dPvv = (config_.q_speed * dt) * v * v.transpose();
+  Q.block<2, 2>(0, 0) += (dt * dt / 3) * dPvv;
+  Q.block<2, 2>(0, 3) += (.5 * dt) * dPvv;
+  Q.block<2, 2>(3, 0) += (.5 * dt) * dPvv;
+  Q.block<2, 2>(3, 3) += dPvv;
   P_ = F * P_ * F.transpose() + Q;
 
   // 保留接收时间。以相邻间隔差的均方估计采样间隔波动。

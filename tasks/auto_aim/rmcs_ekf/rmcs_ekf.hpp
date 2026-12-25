@@ -57,6 +57,7 @@ struct Config
   double init_max_rms_px = 8;
   double noise_observation = 40;  // 单个像素坐标的方差
   double q_accel_xy = 30, q_accel_z = 6, q_alpha = 3600;
+  double q_speed = 0;  // 水平速度相对变化的方差率，1/s
   double association_gap_px = 2;
   double nis_limit = 8;
   int geometry_frames = 5;

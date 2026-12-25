@@ -29,6 +29,10 @@ public:
   std::array<Eigen::Vector4d, 4> xyza_list() const;
   int last_id() const { return last_id_; }
   bool geometry_ready(int id) const { return ready_[id % 2]; }
+  bool plate_available(int id) const
+  {
+    return geometry_ready(id) || observed_[id] || id == last_id_;
+  }
 
 private:
   friend class Tracker;
@@ -41,6 +45,7 @@ private:
   std::chrono::steady_clock::time_point t_{};
   rmcs_ekf::StateVector x_ = rmcs_ekf::StateVector::Zero();
   std::array<bool, 2> ready_{};
+  std::array<bool, 4> observed_{};
   int last_id_ = -1;
 };
 }  // namespace auto_aim

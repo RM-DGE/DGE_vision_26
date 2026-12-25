@@ -40,7 +40,7 @@ int Aimer::choose_plate(const Target & target)
   double best_angle = 0;
   int count = 0;
   for (int id = 0; id < 4; ++id) {
-    if (!target.geometry_ready(id) && id != target.last_id()) continue;
+    if (!target.plate_available(id)) continue;
     const double angle = tools::limit_rad(plates[id].w() - yaw);
     if (spinning) {
       // v0.70 按旋转方向区分来板和离板。

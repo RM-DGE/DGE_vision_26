@@ -303,6 +303,28 @@ void late_geometry()
     model.geometry_ready()[0] && model.geometry_ready()[1],
     "both groups must finish geometry learning");
 }
+void lateral_stop()
+{
+  rmcs_ekf::Config config;
+  config.q_speed = 10;
+  for (double speed : {-3., 3.}) {
+    rmcs_ekf::RobotModel model(config);
+    auto x = car(2.5, CV_PI + std::copysign(.5, speed));
+    x[1] = -.2 * speed;
+    x[4] = speed;
+    model.reset(x, camera());
+    // 先匀速横移 200 ms，随后在 100 ms 内匀减速到零。车体朝向始终不变。
+    for (int i = -11; i <= 18; ++i) {
+      const double t = i / 60.;
+      x[1] = speed * (t < 0 ? t : t < .1 ? t - 5 * t * t : .05);
+      const auto report = model.step(1. / 60, observe(x), camera());
+      require(report.accepted() > 0, "braking must not interrupt pixel updates");
+      require(std::abs(model.state()[7]) < 2, "translation braking must not trigger spin");
+    }
+    require(std::abs(model.state()[4]) < .2, "lateral velocity settles after braking");
+  }
+}
+
 void aim_switching(const std::string & config)
 {
   for (double w : {1., -1., 5., -5., 10., -10.}) {
@@ -610,12 +632,13 @@ std::string tracker_config(
   file << yaml;
   return path.string();
 }
-auto_aim::Armor tracker_armor(const auto_aim::Solver & solver, const std::string & config)
+auto_aim::Armor tracker_armor(
+  const auto_aim::Solver & solver, const std::string & config,
+  const rmcs_ekf::StateVector & x = car(2.5, CV_PI - .2), int id = 0)
 {
-  const auto x = car(2.5, CV_PI - .2);
   const auto c = solver.camera_feature();
   const rmcs_ekf::Projector projector(c);
-  const auto plate = rmcs_ekf::armor_pose(x, 0);
+  const auto plate = rmcs_ekf::armor_pose(x, id);
   const auto left = projector.project(x, plate, false);
   const auto right = projector.project(x, plate, true);
   require(left.has_value() && right.has_value(), "lifecycle fixture projects");
@@ -668,6 +691,28 @@ struct TrackerCase
     return shifted;
   }
 };
+void two_observed_plates(const std::string & config)
+{
+  TrackerCase f(config, 1, 2);
+  auto x = car(2.5, .75 * CV_PI);
+  x[8] = x[9] = rmcs_ekf::kInitialRadius;
+  x[10] = 0;
+  const auto first = tracker_armor(f.solver, config, x, 0);
+  const auto next = tracker_armor(f.solver, config, x, 1);
+  f.step({first});
+  const auto both = f.step({first, next});
+  require(f.tracker.frame().update.accepted() == 4 && !both.empty(), "two accepted plates");
+  const auto & target = both.front();
+  require(
+    target.plate_available(0) && target.plate_available(1) && !target.plate_available(2) &&
+      !target.plate_available(3),
+    "both observed plates are available before geometry confirmation");
+  const auto one = f.step({first});
+  require(
+    !one.empty() && !one.front().plate_available(1),
+    "observations must not leak into later frames");
+}
+
 void observation_indices(const std::string & config)
 {
   TrackerCase f(config, 1, 2);
@@ -1017,6 +1062,8 @@ int main(int argc, char ** argv)
   run("temporal support", temporal_support);
   run("initial information", initial_information);
   run("late geometry", late_geometry);
+  run("lateral braking", lateral_stop);
+  run("two observed plates", [&] { two_observed_plates(config); });
   run("aim switching", [&] { aim_switching(config); });
   run("observation geometry", observation_geometry);
   run("distorted projection derivatives", projection_jacobian);
